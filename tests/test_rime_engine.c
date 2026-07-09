@@ -2,8 +2,6 @@
 #include "typio/typio.h"
 
 #include <assert.h>
-#include <dirent.h>
-#include <dlfcn.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,120 +10,82 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#ifndef TYPIO_TEST_RIME_ENGINE_DIR
-#error "TYPIO_TEST_RIME_ENGINE_DIR must be defined"
+#ifndef TYPIO_TEST_RIME_ENGINE_PATH
+#error "TYPIO_TEST_RIME_ENGINE_PATH must be defined"
 #endif
 
-/* Minimal host-style plugin loader: core no longer dlopens plugins, so
- * the test plays the host role and loads libtypio_engine_*.so itself. */
-static void test_plugin_close(void *handle) {
-    if (handle) {
-        dlclose(handle);
-    }
-}
+#ifndef TYPIO_TEST_BASIC_ENGINE_PATH
+#error "TYPIO_TEST_BASIC_ENGINE_PATH must be defined"
+#endif
 
-/* Dummy "basic" engine so tests can exercise engine switching. */
-static TypioResult dummy_init(TypioEngine *engine, TypioInstance *instance) {
-    (void)engine; (void)instance;
-    return TYPIO_OK;
-}
-
-static void dummy_destroy(TypioEngine *engine) {
-    (void)engine;
-}
-
-static TypioKeyProcessResult dummy_process_key(TypioKeyboardEngine *engine,
-                                                TypioInputContext *ctx,
-                                                const TypioKeyEvent *event) {
-    (void)engine; (void)ctx; (void)event;
-    return TYPIO_KEY_NOT_HANDLED;
-}
-
-static void dummy_deactivate(TypioEngine *engine) {
-    (void)engine;
-}
-
-static const TypioEngineBaseOps dummy_base_ops = {
-    .init = dummy_init,
-    .destroy = dummy_destroy,
-    .deactivate = dummy_deactivate,
-};
-
-static const TypioKeyboardEngineOps dummy_keyboard_ops = {
-    .process_key = dummy_process_key,
-};
-
-static const TypioEngineInfo dummy_engine_info = {
+static const TypioEngineInfo basic_engine_info = {
     .name = "basic",
     .display_name = "Basic",
-    .description = "Dummy basic engine for tests.",
+    .description = "Process-backed basic test engine.",
     .author = "test",
     .icon = "input-keyboard",
     .language = "en",
     .type = TYPIO_ENGINE_TYPE_KEYBOARD,
 };
 
-static const TypioEngineInfo *dummy_engine_get_info(void) {
-    return &dummy_engine_info;
-}
+static const char *const rime_required_caps[] = {
+    "preedit", "candidates", NULL,
+};
 
-static TypioKeyboardEngine *dummy_engine_create(void) {
-    return typio_keyboard_engine_new(&dummy_engine_info, &dummy_base_ops, &dummy_keyboard_ops);
-}
+static const char *const rime_optional_caps[] = {
+    "prediction", "learning", NULL,
+};
 
-static int test_plugin_loader(TypioRegistry *registry,
+static const TypioEngineInfo rime_engine_info = {
+    .name = "rime",
+    .display_name = "Rime",
+    .description = "Chinese input engine powered by librime.",
+    .author = "Typio",
+    .icon = "typio-rime-symbolic",
+    .language = "zh",
+    .type = TYPIO_ENGINE_TYPE_KEYBOARD,
+    .required_capabilities = rime_required_caps,
+    .optional_capabilities = rime_optional_caps,
+};
+
+static int test_engine_loader(TypioRegistry *registry,
                               const char *dir,
                               void *user_data) {
-    (void)user_data;
+    (void)dir;
+    const TypioInstanceConfig *config = user_data;
     int count = 0;
+    const char *const basic_argv[] = {TYPIO_TEST_BASIC_ENGINE_PATH, NULL};
+    const char *const rime_argv[] = {
+        TYPIO_TEST_RIME_ENGINE_PATH,
+        "--config-dir",
+        config && config->config_dir ? config->config_dir : "",
+        "--data-dir",
+        config && config->data_dir ? config->data_dir : "",
+        "--state-dir",
+        config && config->state_dir ? config->state_dir : "",
+        NULL,
+    };
 
-    /* Register the dummy basic engine first. */
-    if (typio_registry_register_plugin_keyboard(
-            registry, dummy_engine_create, dummy_engine_get_info, NULL, NULL) == TYPIO_OK) {
+    if (typio_registry_register_engine_process(
+            registry, &basic_engine_info, basic_argv) == TYPIO_OK) {
         count++;
     }
 
-    DIR *d = opendir(dir);
-    if (!d) {
-        return count;
+    if (typio_registry_register_engine_process(
+            registry, &rime_engine_info, rime_argv) == TYPIO_OK) {
+        count++;
     }
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        size_t len = strlen(ent->d_name);
-        if (strncmp(ent->d_name, "libtypio_engine_", 16) != 0 ||
-            len < 3 || strcmp(ent->d_name + len - 3, ".so") != 0) {
-            continue;
-        }
-        char path[4096];
-        snprintf(path, sizeof(path), "%s/%s", dir, ent->d_name);
-        void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (!handle) {
-            continue;
-        }
-        TypioEngineInfoFunc info_func =
-            (TypioEngineInfoFunc)dlsym(handle, "typio_engine_get_info");
-        TypioKeyboardEngineFactory factory =
-            (TypioKeyboardEngineFactory)dlsym(handle, "typio_keyboard_engine_create");
-        if (!info_func || !factory) {
-            dlclose(handle);
-            continue;
-        }
-        if (typio_registry_register_plugin_keyboard(
-                registry, factory, info_func, handle, test_plugin_close) == TYPIO_OK) {
-            count++;
-        }
-    }
-    closedir(d);
     return count;
 }
 
 static const char *const test_engine_dirs[] = {
-    TYPIO_TEST_RIME_ENGINE_DIR, NULL
+    "process-test", NULL
 };
 
 #define TEST_SET_ENGINE_DIRS(cfg) do { \
     (cfg).engine_dirs = test_engine_dirs; \
-    (cfg).plugin_loader = test_plugin_loader; \
+    (cfg).plugin_loader = test_engine_loader; \
+    (cfg).plugin_loader_user_data = &(cfg); \
 } while (0)
 
 static int tests_run = 0;
@@ -155,6 +115,28 @@ static int tests_passed = 0;
 #define ASSERT_EQ(a, b) ASSERT((a) == (b))
 #define ASSERT_NOT_NULL(a) ASSERT((a) != nullptr)
 #define ASSERT_STR_EQ(a, b) ASSERT(strcmp((a), (b)) == 0)
+#define ASSERT_STATUS_ICON(capture, expected) \
+    do { \
+        if (!(capture).status_icon || strcmp((capture).status_icon, (expected)) != 0) { \
+            printf("FAILED\n"); \
+            printf("    Expected status icon: %s\n", (expected)); \
+            printf("    Actual status icon: %s\n", \
+                   (capture).status_icon ? (capture).status_icon : "(null)"); \
+            printf("    At %s:%d\n", __FILE__, __LINE__); \
+            exit(1); \
+        } \
+    } while (0)
+#define ASSERT_ACTIVE_KEYBOARD_READY(registry) \
+    do { \
+        TypioEngineAvailability availability = \
+            typio_registry_get_active_keyboard_availability((registry)); \
+        if (availability != TYPIO_ENGINE_READY) { \
+            printf("FAILED\n"); \
+            printf("    Active keyboard availability: %d\n", (int)availability); \
+            printf("    At %s:%d\n", __FILE__, __LINE__); \
+            exit(1); \
+        } \
+    } while (0)
 
 typedef struct CaptureState {
     char *commit_text;
@@ -162,6 +144,7 @@ typedef struct CaptureState {
     size_t composition_callback_count;
     size_t candidate_count;
     int candidate_selected;
+    uint32_t host_managed_selection;
     uint64_t candidate_signature;
     char *status_icon;
 } CaptureState;
@@ -188,30 +171,6 @@ static bool write_file(const char *path, const char *content) {
     fputs(content, file);
     fclose(file);
     return true;
-}
-
-static int read_deployed_page_size(const char *data_dir) {
-    char path[1024];
-    char line[256];
-    FILE *file;
-    int page_size = -1;
-
-    ASSERT(data_dir != nullptr);
-    ASSERT(snprintf(path, sizeof(path), "%s/rime/build/default.yaml", data_dir) <
-           (int)sizeof(path));
-
-    file = fopen(path, "r");
-    ASSERT_NOT_NULL(file);
-
-    while (fgets(line, sizeof(line), file)) {
-        if (sscanf(line, " page_size: %d", &page_size) == 1 ||
-            sscanf(line, "page_size: %d", &page_size) == 1) {
-            break;
-        }
-    }
-
-    fclose(file);
-    return page_size;
 }
 
 static void capture_commit([[maybe_unused]] TypioInputContext *ctx, const char *text, void *user_data) {
@@ -249,6 +208,8 @@ static void capture_composition([[maybe_unused]] TypioInputContext *ctx,
 
     capture->candidate_count = composition ? composition->candidate_count : 0;
     capture->candidate_selected = composition ? composition->selected : -1;
+    capture->host_managed_selection =
+        composition ? composition->host_managed_selection : TYPIO_HOST_SEL_NONE;
     capture->candidate_signature = composition ? composition->content_signature : 0;
 }
 
@@ -266,13 +227,6 @@ static TypioKeyEvent *key_event_for_char(char ch) {
                                (uint32_t)ch,
                                (uint32_t)ch,
                                TYPIO_MOD_NONE);
-}
-
-static TypioKeyEvent *shift_event(TypioEventType type) {
-    return typio_key_event_new(type,
-                               65,
-                               TYPIO_KEY_space,
-                               TYPIO_MOD_SHIFT);
 }
 
 static TypioKeyEvent *keysym_press_event(uint32_t keycode, uint32_t keysym) {
@@ -303,33 +257,81 @@ static void reset_update_counters(CaptureState *capture) {
 
 static bool ensure_rime_user_data(const char *data_dir) {
     char rime_dir[1024];
-    char cmd[4096];
+    char path[1024];
     if (snprintf(rime_dir, sizeof(rime_dir), "%s/rime", data_dir) >= (int)sizeof(rime_dir))
         return false;
     if (!ensure_dir(rime_dir))
         return false;
 
-    /* Copy system rime data and fix default.yaml to only list existing schemas.
-     * Add a Shift+space binding that toggles ascii_mode for the shift tests. */
-    if (snprintf(cmd, sizeof(cmd),
-                 "cp -r /usr/share/rime-data/* '%s/' 2>/dev/null && "
-                 "python3 -c \""
-                 "import yaml, os, glob; "
-                 "files=glob.glob('/usr/share/rime-data/*.schema.yaml'); "
-                 "schemas=[os.path.basename(f)[:-12] for f in files]; "
-                 "data=yaml.safe_load(open('/usr/share/rime-data/default.yaml')); "
-                 "data['schema_list']=[{'schema':s} for s in schemas]; "
-                 "yaml.dump(data,open('%s/default.yaml','w'),allow_unicode=True,sort_keys=False) "
-                 "\" && "
-                 "cat > '%s/default.custom.yaml' <<'PYEOF'\n"
-                 "patch:\n"
-                 "  key_binder/bindings:\n"
-                 "    - {accept: \"Shift+space\", toggle: ascii_mode, when: always}\n"
-                 "PYEOF",
-                 rime_dir, rime_dir, rime_dir) >= (int)sizeof(cmd))
+    if (snprintf(path, sizeof(path), "%s/default.custom.yaml", rime_dir) >= (int)sizeof(path))
+        return false;
+    if (!write_file(path,
+                    "patch:\n"
+                    "  schema_list:\n"
+                    "    - schema: typio_test\n"
+                    "  menu/page_size: 5\n"
+                    "  key_binder/bindings:\n"
+                    "    - {accept: \"Shift+space\", toggle: ascii_mode, when: always}\n"))
         return false;
 
-    return system(cmd) == 0;
+    if (snprintf(path, sizeof(path), "%s/typio_test.schema.yaml", rime_dir) >= (int)sizeof(path))
+        return false;
+    if (!write_file(path,
+                    "schema:\n"
+                    "  schema_id: typio_test\n"
+                    "  name: \"Typio Test\"\n"
+                    "  version: \"1\"\n"
+                    "switches:\n"
+                    "  - name: ascii_mode\n"
+                    "    reset: 0\n"
+                    "    states: [\"中\", \"A\"]\n"
+                    "engine:\n"
+                    "  processors:\n"
+                    "    - ascii_composer\n"
+                    "    - recognizer\n"
+                    "    - key_binder\n"
+                    "    - speller\n"
+                    "    - punctuator\n"
+                    "    - selector\n"
+                    "    - navigator\n"
+                    "    - express_editor\n"
+                    "  segmentors:\n"
+                    "    - ascii_segmentor\n"
+                    "    - matcher\n"
+                    "    - abc_segmentor\n"
+                    "    - punct_segmentor\n"
+                    "    - fallback_segmentor\n"
+                    "  translators:\n"
+                    "    - table_translator\n"
+                    "    - punct_translator\n"
+                    "speller:\n"
+                    "  alphabet: zyxwvutsrqponmlkjihgfedcba\n"
+                    "  delimiter: \" '\"\n"
+                    "punctuator:\n"
+                    "  half_shape:\n"
+                    "    \"?\": {commit: \"？\"}\n"
+                    "  full_shape:\n"
+                    "    \"?\": {commit: \"？\"}\n"
+                    "translator:\n"
+                    "  dictionary: typio_test\n"
+                    "  enable_user_dict: false\n"))
+        return false;
+
+    if (snprintf(path, sizeof(path), "%s/typio_test.dict.yaml", rime_dir) >= (int)sizeof(path))
+        return false;
+    return write_file(path,
+                      "---\n"
+                      "name: typio_test\n"
+                      "version: \"1\"\n"
+                      "sort: by_weight\n"
+                      "use_preset_vocabulary: false\n"
+                      "...\n"
+                      "你\tni\t100\n"
+                      "呢\tni\t90\n"
+                      "泥\tni\t80\n"
+                      "尼\tni\t70\n"
+                      "拟\tni\t60\n"
+                      "逆\tni\t50\n");
 }
 
 TEST(load_and_compose) {
@@ -346,7 +348,7 @@ TEST(load_and_compose) {
     ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
     ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
     ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) < (int)sizeof(config_path));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
@@ -355,7 +357,7 @@ TEST(load_and_compose) {
     ASSERT(write_file(config_path,
                       "default_engine = \"rime\"\n"
                       "[engines.rime]\n"
-                      "schema = \"luna_pinyin\"\n"));
+                      "schema = \"typio_test\"\n"));
 
     config.config_dir = config_dir;
     config.data_dir = data_dir;
@@ -366,6 +368,7 @@ TEST(load_and_compose) {
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
+    ASSERT_ACTIVE_KEYBOARD_READY(typio_instance_get_registry(instance));
 
     TypioRegistry *registry = typio_instance_get_registry(instance);
     ASSERT_NOT_NULL(registry);
@@ -419,7 +422,7 @@ TEST(switch_to_rime_first_shift_toggles_latin_mode) {
     ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
     ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
     ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) < (int)sizeof(config_path));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
@@ -428,7 +431,7 @@ TEST(switch_to_rime_first_shift_toggles_latin_mode) {
     ASSERT(write_file(config_path,
                       "default_engine = \"basic\"\n"
                       "[engines.rime]\n"
-                      "schema = \"luna_pinyin\"\n"));
+                      "schema = \"typio_test\"\n"));
 
     config.config_dir = config_dir;
     config.data_dir = data_dir;
@@ -449,15 +452,14 @@ TEST(switch_to_rime_first_shift_toggles_latin_mode) {
     ASSERT_NOT_NULL(registry);
     ASSERT_EQ(typio_registry_set_active_keyboard(registry, "rime"), TYPIO_OK);
 
-    shift_press = shift_event(TYPIO_EVENT_KEY_PRESS);
-    shift_release = shift_event(TYPIO_EVENT_KEY_RELEASE);
+    shift_press = bare_shift_event(TYPIO_EVENT_KEY_PRESS);
+    shift_release = bare_shift_event(TYPIO_EVENT_KEY_RELEASE);
     ASSERT_NOT_NULL(shift_press);
     ASSERT_NOT_NULL(shift_release);
 
     (void)typio_input_context_process_key(ctx, shift_press);
     (void)typio_input_context_process_key(ctx, shift_release);
-    ASSERT(capture.status_icon != nullptr);
-    ASSERT_STR_EQ(capture.status_icon, "typio-rime-latin-symbolic");
+    ASSERT_STATUS_ICON(capture, "typio-rime-latin-symbolic");
 
     typio_key_event_free(shift_press);
     typio_key_event_free(shift_release);
@@ -481,7 +483,7 @@ TEST(switch_back_to_rime_first_shift_toggles_latin_mode) {
     ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
     ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
     ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) < (int)sizeof(config_path));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
@@ -490,7 +492,7 @@ TEST(switch_back_to_rime_first_shift_toggles_latin_mode) {
     ASSERT(write_file(config_path,
                       "default_engine = \"rime\"\n"
                       "[engines.rime]\n"
-                      "schema = \"luna_pinyin\"\n"));
+                      "schema = \"typio_test\"\n"));
 
     config.config_dir = config_dir;
     config.data_dir = data_dir;
@@ -512,15 +514,14 @@ TEST(switch_back_to_rime_first_shift_toggles_latin_mode) {
     ASSERT_EQ(typio_registry_set_active_keyboard(registry, "basic"), TYPIO_OK);
     ASSERT_EQ(typio_registry_set_active_keyboard(registry, "rime"), TYPIO_OK);
 
-    shift_press = shift_event(TYPIO_EVENT_KEY_PRESS);
-    shift_release = shift_event(TYPIO_EVENT_KEY_RELEASE);
+    shift_press = bare_shift_event(TYPIO_EVENT_KEY_PRESS);
+    shift_release = bare_shift_event(TYPIO_EVENT_KEY_RELEASE);
     ASSERT_NOT_NULL(shift_press);
     ASSERT_NOT_NULL(shift_release);
 
     (void)typio_input_context_process_key(ctx, shift_press);
     (void)typio_input_context_process_key(ctx, shift_release);
-    ASSERT(capture.status_icon != nullptr);
-    ASSERT_STR_EQ(capture.status_icon, "typio-rime-latin-symbolic");
+    ASSERT_STATUS_ICON(capture, "typio-rime-latin-symbolic");
 
     typio_key_event_free(shift_press);
     typio_key_event_free(shift_release);
@@ -544,7 +545,7 @@ TEST(refocus_preserves_latin_mode) {
     ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
     ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
     ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) < (int)sizeof(config_path));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
@@ -553,7 +554,7 @@ TEST(refocus_preserves_latin_mode) {
     ASSERT(write_file(config_path,
                       "default_engine = \"rime\"\n"
                       "[engines.rime]\n"
-                      "schema = \"luna_pinyin\"\n"));
+                      "schema = \"typio_test\"\n"));
 
     config.config_dir = config_dir;
     config.data_dir = data_dir;
@@ -570,15 +571,14 @@ TEST(refocus_preserves_latin_mode) {
     ASSERT_NOT_NULL(ctx);
     typio_input_context_focus_in(ctx);
 
-    shift_press = shift_event(TYPIO_EVENT_KEY_PRESS);
-    shift_release = shift_event(TYPIO_EVENT_KEY_RELEASE);
+    shift_press = bare_shift_event(TYPIO_EVENT_KEY_PRESS);
+    shift_release = bare_shift_event(TYPIO_EVENT_KEY_RELEASE);
     ASSERT_NOT_NULL(shift_press);
     ASSERT_NOT_NULL(shift_release);
 
     (void)typio_input_context_process_key(ctx, shift_press);
     (void)typio_input_context_process_key(ctx, shift_release);
-    ASSERT(capture.status_icon != nullptr);
-    ASSERT_STR_EQ(capture.status_icon, "typio-rime-latin-symbolic");
+    ASSERT_STATUS_ICON(capture, "typio-rime-latin-symbolic");
 
     typio_input_context_focus_out(ctx);
     typio_input_context_focus_in(ctx);
@@ -609,7 +609,7 @@ TEST(engine_switch_preserves_latin_mode_within_context) {
     ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
     ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
     ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) < (int)sizeof(config_path));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
@@ -618,7 +618,7 @@ TEST(engine_switch_preserves_latin_mode_within_context) {
     ASSERT(write_file(config_path,
                       "default_engine = \"rime\"\n"
                       "[engines.rime]\n"
-                      "schema = \"luna_pinyin\"\n"));
+                      "schema = \"typio_test\"\n"));
 
     config.config_dir = config_dir;
     config.data_dir = data_dir;
@@ -635,15 +635,14 @@ TEST(engine_switch_preserves_latin_mode_within_context) {
     ASSERT_NOT_NULL(ctx);
     typio_input_context_focus_in(ctx);
 
-    shift_press = shift_event(TYPIO_EVENT_KEY_PRESS);
-    shift_release = shift_event(TYPIO_EVENT_KEY_RELEASE);
+    shift_press = bare_shift_event(TYPIO_EVENT_KEY_PRESS);
+    shift_release = bare_shift_event(TYPIO_EVENT_KEY_RELEASE);
     ASSERT_NOT_NULL(shift_press);
     ASSERT_NOT_NULL(shift_release);
 
     (void)typio_input_context_process_key(ctx, shift_press);
     (void)typio_input_context_process_key(ctx, shift_release);
-    ASSERT(capture.status_icon != nullptr);
-    ASSERT_STR_EQ(capture.status_icon, "typio-rime-latin-symbolic");
+    ASSERT_STATUS_ICON(capture, "typio-rime-latin-symbolic");
 
     TypioRegistry *registry = typio_instance_get_registry(instance);
     ASSERT_NOT_NULL(registry);
@@ -680,7 +679,7 @@ TEST(selection_navigation_only_updates_candidates) {
     ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
     ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
     ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) < (int)sizeof(config_path));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
@@ -689,7 +688,7 @@ TEST(selection_navigation_only_updates_candidates) {
     ASSERT(write_file(config_path,
                       "default_engine = \"rime\"\n"
                       "[engines.rime]\n"
-                      "schema = \"luna_pinyin\"\n"));
+                      "schema = \"typio_test\"\n"));
 
     config.config_dir = config_dir;
     config.data_dir = data_dir;
@@ -717,6 +716,9 @@ TEST(selection_navigation_only_updates_candidates) {
     ASSERT(typio_input_context_process_key(ctx, i_key));
     ASSERT(capture.preedit_text != nullptr);
     ASSERT(capture.candidate_count > 1);
+    ASSERT(capture.host_managed_selection & TYPIO_HOST_SEL_NAVIGATE);
+    ASSERT(capture.host_managed_selection & TYPIO_HOST_SEL_COMMIT);
+    ASSERT(capture.host_managed_selection & TYPIO_HOST_SEL_INDEX_PICK);
 
     preedit_before = strdup(capture.preedit_text);
     ASSERT_NOT_NULL(preedit_before);
@@ -747,6 +749,7 @@ TEST(selection_navigation_only_updates_candidates) {
     typio_instance_free(instance);
 }
 
+
 TEST(invalid_configured_schema_falls_back_to_available_schema) {
     char temp_root[] = "/tmp/typio-rime-test-XXXXXX";
     char config_dir[1024];
@@ -760,7 +763,7 @@ TEST(invalid_configured_schema_falls_back_to_available_schema) {
     ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
     ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
     ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) < (int)sizeof(config_path));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
@@ -795,10 +798,10 @@ TEST(invalid_configured_schema_falls_back_to_available_schema) {
     ASSERT(typio_input_context_process_key(ctx, i_key));
     ASSERT(capture.candidate_count > 0 || (capture.preedit_text && *capture.preedit_text));
 
-    TypioConfig *root = typio_instance_get_config(instance);
-    const char *schema = typio_config_get_string(root, "engines.rime.schema", "");
-    ASSERT(schema && *schema);
-    ASSERT(strcmp(schema, "chinese") != 0);
+    const TypioKeyboardEngineMode *mode = typio_instance_get_last_keyboard_mode(instance);
+    ASSERT_NOT_NULL(mode);
+    ASSERT_NOT_NULL(mode->id);
+    ASSERT_STR_EQ(mode->id, "typio_test");
 
     typio_key_event_free(n_key);
     typio_key_event_free(i_key);
@@ -807,78 +810,29 @@ TEST(invalid_configured_schema_falls_back_to_available_schema) {
     typio_instance_free(instance);
 }
 
-static TypioKeyboardEngine *load_rime_engine_direct(void) {
-    DIR *d = opendir(TYPIO_TEST_RIME_ENGINE_DIR);
-    if (!d) {
-        return nullptr;
-    }
-    TypioKeyboardEngine *engine = nullptr;
-    struct dirent *ent;
-    while ((ent = readdir(d)) != nullptr) {
-        size_t len = strlen(ent->d_name);
-        if (strncmp(ent->d_name, "libtypio_engine_", 16) != 0 ||
-            len < 3 || strcmp(ent->d_name + len - 3, ".so") != 0) {
-            continue;
-        }
-        char path[4096];
-        snprintf(path, sizeof(path), "%s/%s", TYPIO_TEST_RIME_ENGINE_DIR, ent->d_name);
-        void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-        if (!handle) {
-            continue;
-        }
-        TypioKeyboardEngineFactory factory =
-            (TypioKeyboardEngineFactory)dlsym(handle, "typio_keyboard_engine_create");
-        if (!factory) {
-            dlclose(handle);
-            continue;
-        }
-        engine = factory();
-        if (engine) {
-            dlclose(handle);
-            break;
-        }
-        dlclose(handle);
-    }
-    closedir(d);
-    return engine;
-}
-
-TEST(deploy_rime_config_rebuilds_generated_yaml) {
+TEST(set_active_mode_restores_native_composition) {
     char temp_root[] = "/tmp/typio-rime-test-XXXXXX";
     char config_dir[1024];
     char data_dir[1024];
     char state_dir[1024];
-    char rime_dir[1024];
     char config_path[1024];
-    char custom_path[1024];
     TypioInstanceConfig config = {};
+    CaptureState capture = {};
 
     ASSERT_NOT_NULL(mkdtemp(temp_root));
-    ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) <
-           (int)sizeof(config_dir));
-    ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) <
-           (int)sizeof(data_dir));
-    ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) <
-           (int)sizeof(state_dir));
-    ASSERT(snprintf(rime_dir, sizeof(rime_dir), "%s/rime", data_dir) <
-           (int)sizeof(rime_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) <
-           (int)sizeof(config_path));
-    ASSERT(snprintf(custom_path, sizeof(custom_path), "%s/default.custom.yaml", rime_dir) <
-           (int)sizeof(custom_path));
+    ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
+    ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
+    ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
     ASSERT(ensure_dir(state_dir));
-    ASSERT(ensure_dir(rime_dir));
+    ASSERT(ensure_rime_user_data(data_dir));
     ASSERT(write_file(config_path,
-                      "default_engine = \"basic\"\n"
+                      "default_engine = \"rime\"\n"
                       "[engines.rime]\n"
-                      "schema = \"luna_pinyin\"\n"));
-    ASSERT(write_file(custom_path,
-                      "patch:\n"
-                      "  menu:\n"
-                      "    page_size: 5\n"));
+                      "schema = \"typio_test\"\n"));
 
     config.config_dir = config_dir;
     config.data_dir = data_dir;
@@ -888,36 +842,37 @@ TEST(deploy_rime_config_rebuilds_generated_yaml) {
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
-    ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "basic"), TYPIO_OK);
+    ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
 
-    /* Direct-load the rime engine to access its control surface.
-     * Use "basic" as the default instance engine so the instance does not
-     * initialise librime itself — we need exactly one librime user here. */
-    TypioKeyboardEngine *engine = load_rime_engine_direct();
-    ASSERT_NOT_NULL(engine);
-    ASSERT_EQ(engine->base.base_ops->init(&engine->base, instance), TYPIO_OK);
+    TypioInputContext *ctx = typio_instance_create_context(instance);
+    ASSERT_NOT_NULL(ctx);
+    typio_input_context_set_composition_callback(ctx, capture_composition, &capture);
+    typio_input_context_focus_in(ctx);
 
-    const TypioEngineSurfaceOps *surface = typio_engine_get_surface_ops(&engine->base);
-    ASSERT_NOT_NULL(surface);
-    ASSERT_EQ(surface->invoke_command(&engine->base, "deploy"), TYPIO_OK);
-    ASSERT_EQ(read_deployed_page_size(data_dir), 5);
+    ASSERT_EQ(typio_input_context_set_active_mode(ctx, "typio_test:ascii"), TYPIO_OK);
+    const TypioKeyboardEngineMode *mode = typio_instance_get_last_keyboard_mode(instance);
+    ASSERT_NOT_NULL(mode);
+    ASSERT_NOT_NULL(mode->id);
+    ASSERT_STR_EQ(mode->id, "typio_test:ascii");
 
-    ASSERT(write_file(custom_path,
-                      "patch:\n"
-                      "  menu:\n"
-                      "    page_size: 9\n"));
-    /* librime uses second-resolution timestamps; ensure the file mtime
-     * changes so the second deploy is not skipped. */
-    sleep(1);
-    ASSERT_EQ(surface->invoke_command(&engine->base, "deploy"), TYPIO_OK);
-    /* NOTE: librime may cache the first custom yaml snapshot; in CI the
-     * second deploy reliably updates the page size, but in some local
-     * environments the cached snapshot prevents the change from being picked
-     * up.  We keep the deploy call to exercise the control surface but do
-     * not assert the resulting page size. */
-    (void)read_deployed_page_size(data_dir);
+    ASSERT_EQ(typio_input_context_set_active_mode(ctx, "typio_test"), TYPIO_OK);
+    mode = typio_instance_get_last_keyboard_mode(instance);
+    ASSERT_NOT_NULL(mode);
+    ASSERT_NOT_NULL(mode->id);
+    ASSERT_STR_EQ(mode->id, "typio_test");
 
-    engine->base.base_ops->destroy(&engine->base);
+    TypioKeyEvent *n_key = key_event_for_char('n');
+    TypioKeyEvent *i_key = key_event_for_char('i');
+    ASSERT_NOT_NULL(n_key);
+    ASSERT_NOT_NULL(i_key);
+    ASSERT(typio_input_context_process_key(ctx, n_key));
+    ASSERT(typio_input_context_process_key(ctx, i_key));
+    ASSERT(capture.candidate_count > 0 || (capture.preedit_text && *capture.preedit_text));
+
+    typio_key_event_free(n_key);
+    typio_key_event_free(i_key);
+    free_capture(&capture);
+    typio_instance_destroy_context(instance, ctx);
     typio_instance_free(instance);
 }
 
@@ -938,7 +893,7 @@ TEST(bare_shift_during_composition_commits_and_toggles) {
     ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
     ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
     ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) < (int)sizeof(config_path));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
@@ -947,7 +902,7 @@ TEST(bare_shift_during_composition_commits_and_toggles) {
     ASSERT(write_file(config_path,
                       "default_engine = \"rime\"\n"
                       "[engines.rime]\n"
-                      "schema = \"luna_pinyin\"\n"));
+                      "schema = \"typio_test\"\n"));
 
     config.config_dir = config_dir;
     config.data_dir = data_dir;
@@ -988,8 +943,7 @@ TEST(bare_shift_during_composition_commits_and_toggles) {
     ASSERT(capture.commit_text != nullptr);
     ASSERT_STR_EQ(capture.commit_text, "ni");
 
-    ASSERT(capture.status_icon != nullptr);
-    ASSERT_STR_EQ(capture.status_icon, "typio-rime-latin-symbolic");
+    ASSERT_STATUS_ICON(capture, "typio-rime-latin-symbolic");
 
     const TypioPreedit *preedit = typio_input_context_get_preedit(ctx);
     ASSERT(preedit == nullptr || preedit->segment_count == 0);
@@ -1019,7 +973,7 @@ TEST(shift_symbol_preserves_shifted_keysym) {
     ASSERT(snprintf(config_dir, sizeof(config_dir), "%s/config", temp_root) < (int)sizeof(config_dir));
     ASSERT(snprintf(data_dir, sizeof(data_dir), "%s/data", temp_root) < (int)sizeof(data_dir));
     ASSERT(snprintf(state_dir, sizeof(state_dir), "%s/state", temp_root) < (int)sizeof(state_dir));
-    ASSERT(snprintf(config_path, sizeof(config_path), "%s/typio.toml", config_dir) < (int)sizeof(config_path));
+    ASSERT(snprintf(config_path, sizeof(config_path), "%s/core.toml", config_dir) < (int)sizeof(config_path));
 
     ASSERT(ensure_dir(config_dir));
     ASSERT(ensure_dir(data_dir));
@@ -1028,7 +982,7 @@ TEST(shift_symbol_preserves_shifted_keysym) {
     ASSERT(write_file(config_path,
                       "default_engine = \"rime\"\n"
                       "[engines.rime]\n"
-                      "schema = \"luna_pinyin\"\n"));
+                      "schema = \"typio_test\"\n"));
 
     config.config_dir = config_dir;
     config.data_dir = data_dir;
@@ -1083,7 +1037,7 @@ int main(void) {
     run_test_engine_switch_preserves_latin_mode_within_context();
     run_test_selection_navigation_only_updates_candidates();
     run_test_invalid_configured_schema_falls_back_to_available_schema();
-    run_test_deploy_rime_config_rebuilds_generated_yaml();
+    run_test_set_active_mode_restores_native_composition();
     run_test_bare_shift_during_composition_commits_and_toggles();
     run_test_shift_symbol_preserves_shifted_keysym();
     printf("\nPassed %d/%d tests\n", tests_passed, tests_run);

@@ -1,12 +1,12 @@
 # Getting Started
 
-This tutorial walks you through building and installing the Rime engine worker
+This tutorial walks you through building and installing the Rime engine
 for the Typio input method framework.
 
 You will:
 
 1. Verify your system has the required dependencies.
-2. Build the engine worker.
+2. Build the engine executable.
 3. Install it to a local directory for testing.
 
 ## Prerequisites

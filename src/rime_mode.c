@@ -1,36 +1,74 @@
 /**
  * @file rime_mode.c
- * @brief Rime engine status reflection (ADR-0009).
+ * @brief Rime engine mode reflection (ADR-0011).
  *
- * The engine's observable state has two orthogonal axes:
- *   - engagement: composing (ACTIVE) vs ascii passthrough (PASSTHROUGH).
- *   - active profile: the Rime *schema* (an open, user-defined set).
+ * The engine's observable state is reported as a TypioKeyboardEngineMode:
+ *   - mode id: the user-facing mode the engine is in (native composing vs
+ *     ASCII passthrough, i.e. Rime's ascii_mode). This is the identity axis
+ *     the framework keys change detection on.
+ *   - profile: the active Rime *schema* (an open, user-defined set), carried
+ *     as profile_id/profile_label for display only.
  *
  * Both are derived from the single source of truth — librime's RimeStatus —
  * never from a shadow copy. `typio_rime_publish_status` reads the live status
- * and pushes a TypioKeyboardEngineMode to the framework; the tray/panel re-resolve
- * from there. Schema *switching* is owned by the config-schema layer
- * (ADR-0008); this file only *reflects* whatever librime currently reports,
- * and mirrors librime-initiated schema switches back into the config tree so
- * the canonical state never drifts.
+ * and pushes a TypioKeyboardEngineMode to the framework. The host routes keys
+ * unconditionally to the active engine; it does not consult the mode for
+ * routing — that is entirely the engine's business via process_key (ADR-0011).
+ * Schema *switching* is owned by the config-schema layer (ADR-0008); this
+ * file only *reflects* whatever librime currently reports, and mirrors
+ * librime-initiated schema switches back into the config tree so the
+ * canonical state never drifts.
  */
 
 #include "rime_internal.h"
 
 /* -------------------------------------------------------------------------- */
-/* Icon (engagement axis only)                                                */
+/* Mode icon — carried for non-tray surfaces                                  */
 /* -------------------------------------------------------------------------- */
 /*
- * The tray icon reflects *engagement*, not the active schema. The engine owns
- * exactly two icons — composing vs ascii passthrough. We deliberately do NOT
- * map the (open, user-defined) schema set onto per-schema icons: requiring a
- * user to ship an SVG for every custom schema would push an asset burden onto
- * them. The schema is conveyed by its name on the profile axis (profile_label
- * → tooltip / panel / candidate bar), never by the icon. (ADR-0009)
+ * The host's tray base icon is resolved purely from the active language
+ * (typio-linux ADR-0032/0033); it does NOT consume engine-supplied icons at
+ * all. We still push a per-mode icon_name (composing vs ASCII passthrough) so
+ * that non-tray surfaces — the candidate panel, settings UIs, typioctl — have
+ * something to render if they choose to. Schema identity is never encoded in
+ * the icon: the schema set is open and user-defined, so per-schema icons
+ * would push an asset burden onto users. It is conveyed by profile_label on
+ * the text channel (tooltip / panel / candidate bar) instead.
  */
 
 #define TYPIO_RIME_ICON_NATIVE "typio-rime-symbolic"
 #define TYPIO_RIME_ICON_LATIN  "typio-rime-latin-symbolic"
+
+static void rime_lookup_schema_label(TypioRimeState *state,
+                                     const char *schema_id,
+                                     char *out,
+                                     size_t out_size) {
+    RimeSchemaList list = {0};
+
+    if (!out || out_size == 0) {
+        return;
+    }
+    out[0] = '\0';
+
+    if (!state || !state->api || !schema_id || !*schema_id) {
+        return;
+    }
+
+    if (state->api->get_schema_list(&list)) {
+        for (size_t i = 0; i < list.size; ++i) {
+            const char *id = list.list[i].schema_id;
+            const char *name = list.list[i].name;
+            if (id && strcmp(id, schema_id) == 0 && name && *name) {
+                snprintf(out, out_size, "%s", name);
+                state->api->free_schema_list(&list);
+                return;
+            }
+        }
+        state->api->free_schema_list(&list);
+    }
+
+    snprintf(out, out_size, "%s", schema_id);
+}
 
 /* -------------------------------------------------------------------------- */
 /* Mode construction from live RimeStatus                                     */
@@ -49,16 +87,29 @@ static void rime_fill_status(TypioRimeState *state, RimeSessionId session_id,
             if (status.schema_id) {
                 snprintf(buf->mode_id, sizeof(buf->mode_id),
                          "%s", status.schema_id);
+                snprintf(buf->profile_id, sizeof(buf->profile_id),
+                         "%s", status.schema_id);
             }
             if (status.schema_name) {
                 snprintf(buf->mode_label, sizeof(buf->mode_label),
+                         "%s", status.schema_name);
+                snprintf(buf->profile_label, sizeof(buf->profile_label),
                          "%s", status.schema_name);
             }
             state->api->free_status(&status);
         } else if (state->config.schema) {
             snprintf(buf->mode_id, sizeof(buf->mode_id),
                      "%s", state->config.schema);
+            snprintf(buf->profile_id, sizeof(buf->profile_id),
+                     "%s", state->config.schema);
         }
+    }
+
+    if (buf->profile_id[0] && !buf->profile_label[0]) {
+        rime_lookup_schema_label(state,
+                                 buf->profile_id,
+                                 buf->profile_label,
+                                 sizeof(buf->profile_label));
     }
 
     if (ascii && buf->mode_id[0]) {
@@ -83,10 +134,14 @@ static void rime_fill_status(TypioRimeState *state, RimeSessionId session_id,
     buf->status.label = buf->mode_label[0] ? buf->mode_label : NULL;
     buf->status.display_label = buf->display_label;
     buf->status.icon_name = buf->icon;
-    /* ascii_mode behaves like a plain Latin keyboard — what you type is what you
-     * get, so it never warrants an unprompted announcement. Composing in a CJK
-     * schema can surprise the user who starts typing without looking, so it is
-     * notable. See docs/dev/keyboard-status-salience.md (libtypio). */
+    buf->status.profile_id = buf->profile_id[0] ? buf->profile_id : NULL;
+    buf->status.profile_label = buf->profile_label[0] ? buf->profile_label : NULL;
+    /* ascii_mode behaves like a plain Latin keyboard — what you type is what
+     * you get, so it never warrants an unprompted announcement. Composing in a
+     * CJK schema can surprise the user who starts typing without looking, so
+     * it is notable. salience governs only on-focus auto-reveal; deliberate
+     * mode switches always announce regardless. See TypioStatusSalience in
+     * typio/abi/types.h. */
     buf->status.salience = ascii ? TYPIO_STATUS_SALIENCE_QUIET
                                  : TYPIO_STATUS_SALIENCE_NOTABLE;
 }
@@ -160,11 +215,78 @@ static const TypioKeyboardEngineMode typio_rime_default_mode = {
 
 const TypioKeyboardEngineMode *typio_rime_list_modes(TypioKeyboardEngine *engine,
                                                      size_t *out_count) {
-    (void)engine;
+    TypioEngine *base = (TypioEngine *)engine;
+    TypioRimeState *state;
+    TypioRimeModeListBuf *buf;
+    char *schema_id;
+
     if (out_count) {
         *out_count = 0;
     }
-    return NULL;
+
+    if (!engine) {
+        return NULL;
+    }
+    state = typio_engine_get_user_data(base);
+    if (!state || !state->api) {
+        return NULL;
+    }
+
+    schema_id = typio_rime_resolve_schema(state, state->config.schema);
+    if (!schema_id || !*schema_id) {
+        free(schema_id);
+        return NULL;
+    }
+
+    buf = &state->mode_list;
+    memset(buf, 0, sizeof(*buf));
+
+    snprintf(buf->native_id, sizeof(buf->native_id), "%s", schema_id);
+    snprintf(buf->ascii_id, sizeof(buf->ascii_id), "%s:ascii", schema_id);
+    rime_lookup_schema_label(state,
+                             schema_id,
+                             buf->native_label,
+                             sizeof(buf->native_label));
+    snprintf(buf->ascii_label, sizeof(buf->ascii_label), "Latin");
+    snprintf(buf->native_display_label,
+             sizeof(buf->native_display_label),
+             "%s",
+             buf->native_label[0] ? buf->native_label : "中");
+    snprintf(buf->ascii_display_label, sizeof(buf->ascii_display_label), "A");
+    snprintf(buf->native_icon, sizeof(buf->native_icon), "%s", TYPIO_RIME_ICON_NATIVE);
+    snprintf(buf->ascii_icon, sizeof(buf->ascii_icon), "%s", TYPIO_RIME_ICON_LATIN);
+    snprintf(buf->profile_id, sizeof(buf->profile_id), "%s", schema_id);
+    snprintf(buf->profile_label,
+             sizeof(buf->profile_label),
+             "%s",
+             buf->native_label[0] ? buf->native_label : schema_id);
+
+    buf->modes[0] = (TypioKeyboardEngineMode){
+        .id = buf->native_id,
+        .label = buf->native_label[0] ? buf->native_label : buf->native_id,
+        .display_label = buf->native_display_label,
+        .icon_name = buf->native_icon,
+        .profile_id = buf->profile_id,
+        .profile_label = buf->profile_label,
+        .description = NULL,
+        .salience = TYPIO_STATUS_SALIENCE_NOTABLE,
+    };
+    buf->modes[1] = (TypioKeyboardEngineMode){
+        .id = buf->ascii_id,
+        .label = buf->ascii_label,
+        .display_label = buf->ascii_display_label,
+        .icon_name = buf->ascii_icon,
+        .profile_id = buf->profile_id,
+        .profile_label = buf->profile_label,
+        .description = NULL,
+        .salience = TYPIO_STATUS_SALIENCE_QUIET,
+    };
+
+    free(schema_id);
+    if (out_count) {
+        *out_count = 2;
+    }
+    return buf->modes;
 }
 
 const TypioKeyboardEngineMode *typio_rime_get_active_mode(TypioKeyboardEngine *engine,

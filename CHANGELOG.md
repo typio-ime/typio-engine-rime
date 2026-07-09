@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Host-managed candidate selection.** Rime now marks candidate menus with
+  host-managed navigation, Space commit, and digit-pick flags, and implements
+  `commit_candidate` through librime's current-page selection API. Hosts can
+  move the highlighted candidate locally for arrow-key navigation while still
+  committing the candidate the user actually sees.
+- **Process-backed Rime modes.** Rime now exposes native and Latin modes through
+  the process engine protocol, so hosts can switch back to native composition
+  and show the candidate panel again.
+
 ## [0.3.2] - 2026-06-23
 
 ### Fixed

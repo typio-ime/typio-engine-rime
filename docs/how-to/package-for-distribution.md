@@ -39,7 +39,7 @@ meson install -C build --destdir "$pkgdir"
 ```
 
 Always fail the packaging step if the staging directory is empty or the expected
-worker and manifest are missing:
+engine executable and manifest are missing:
 
 ```bash
 test -x "$pkgdir/usr/libexec/typio/engines/typio-engine-rime"
@@ -117,7 +117,7 @@ Default paths (with `--prefix=/usr`):
 | Package | Reason |
 |---------|--------|
 | `librime` | Engine runtime library |
-| `libtypio` | Host framework that registers and calls the engine worker |
+| `libtypio` | Host framework that registers and calls the engine process |
 | `libcurl` | Runtime library for the `setup` command |
 | Rime schema data (`rime-data` or similar) | Shared dictionaries and schemas for `shared_data_dir` |
 
@@ -127,7 +127,7 @@ their own schemas under `shared_data_dir` (default `/usr/share/rime-data`).
 
 ## Packaging checklist
 
-- [ ] Worker installs to `<libexecdir>/typio/engines/typio-engine-rime`
+- [ ] Engine executable installs to `<libexecdir>/typio/engines/typio-engine-rime`
 - [ ] Manifest installs to `<datadir>/typio/engines/typio-engine-rime.toml`
 - [ ] Icons install to `<datadir>/icons/hicolor/scalable/apps/`
 - [ ] `typio-engine-abi` or `libtypio` is listed as a build dependency

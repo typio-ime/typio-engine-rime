@@ -6,7 +6,7 @@ This document describes how `typio-engine-rime` integrates with librime and how 
 
 ## 1. Architecture Overview
 
-Typio integrates librime via an out-of-process engine worker. The Rime engine lives in the `typio-engine-rime` repository, compiles to the `typio-engine-rime` executable, and is discovered at runtime through `typio-engine-rime.toml`.
+Typio integrates librime via an out-of-process engine. The Rime engine lives in the `typio-engine-rime` repository, compiles to the `typio-engine-rime` executable, and is discovered at runtime through `typio-engine-rime.toml`.
 
 ```mermaid
 flowchart TD
@@ -14,7 +14,7 @@ flowchart TD
         Core["libtypio (engine manager)<br/>starts typio-engine-rime"]
         Front[Wayland protocol frontend]
     end
-    subgraph Plugin["Rime Engine Worker"]
+    subgraph Plugin["Rime Engine Process"]
         Entry["rime_engine.c (entry point)"]
         Session["rime_session.c (session mgmt)"]
         Sync["rime_sync.c (context sync)"]

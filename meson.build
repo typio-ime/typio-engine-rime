@@ -19,21 +19,21 @@ typio_abi_dep = dependency('typio-engine-abi',
 rime_dep = dependency('rime', required: true)
 curl_dep = dependency('libcurl', required: true)
 
-# Worker executables are private helpers; manifests are runtime metadata.
-worker_install_dir = get_option('libexecdir') / 'typio' / 'engines'
+# Engine executables are private helpers; manifests are runtime metadata.
+engine_install_dir = get_option('libexecdir') / 'typio' / 'engines'
 manifest_install_dir = get_option('datadir') / 'typio' / 'engines'
 
 subdir('src')
 
 engine_c_args = ['-DTYPIO_ENGINE_RIME_VERSION="' + meson.project_version() + '"']
 
-rime_worker = executable('typio-engine-rime',
-    rime_sources, files('src/worker_main.c'),
+rime_engine = executable('typio-engine-rime',
+    rime_sources, files('src/engine_main.c'),
     dependencies: [typio_abi_dep, rime_dep, curl_dep],
     include_directories: include_directories('src'),
     c_args: engine_c_args,
     install: true,
-    install_dir: worker_install_dir,
+    install_dir: engine_install_dir,
 )
 
 dev_manifest_conf = configuration_data()
@@ -47,7 +47,7 @@ configure_file(
 install_manifest_conf = configuration_data()
 install_manifest_conf.set(
     'ENGINE_COMMAND',
-    get_option('prefix') / worker_install_dir / 'typio-engine-rime',
+    get_option('prefix') / engine_install_dir / 'typio-engine-rime',
 )
 installed_manifest = configure_file(
     input: 'typio-engine-rime.toml.in',

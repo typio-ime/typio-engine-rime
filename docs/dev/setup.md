@@ -61,7 +61,7 @@ meson test -C build --print-errorlogs
 ```
 
 The integration test suite (`suite: integration`) exercises the real IPC
-boundary by starting the freshly built worker the same way a Typio host does.
+boundary by starting the freshly built engine the same way a Typio host does.
 It requires system Rime data and a network-free deploy environment.
 
 To skip integration tests and run only the fast unit tests:

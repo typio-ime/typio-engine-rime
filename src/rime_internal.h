@@ -1,6 +1,6 @@
 /**
  * @file rime_internal.h
- * @brief Internal shared definitions for the Rime engine worker
+ * @brief Internal shared definitions for the Rime engine
  *
  * This header declares data structures, constants, and function prototypes
  * used across all rime engine modules.  It should not be included by code
@@ -74,6 +74,20 @@ typedef struct TypioRimeControl {
     TypioEngineCommand commands[2];
 } TypioRimeControl;
 
+typedef struct TypioRimeModeListBuf {
+    TypioKeyboardEngineMode modes[2];
+    char native_id[128];
+    char ascii_id[136];
+    char native_label[128];
+    char ascii_label[32];
+    char native_display_label[128];
+    char ascii_display_label[8];
+    char native_icon[160];
+    char ascii_icon[160];
+    char profile_id[128];
+    char profile_label[128];
+} TypioRimeModeListBuf;
+
 typedef struct TypioRimeState {
     RimeApi *api;
     RimeTraits traits;
@@ -88,6 +102,7 @@ typedef struct TypioRimeState {
     /* Set by the "deploy" control command; consumed by reload_config. */
     bool deploy_requested;
     TypioRimeControl control;
+    TypioRimeModeListBuf mode_list;
 } TypioRimeState;
 
 /* Backing storage for a TypioKeyboardEngineMode built from RimeStatus. The mode's
@@ -96,6 +111,8 @@ typedef struct TypioRimeState {
 typedef struct TypioRimeStatusBuf {
     char mode_id[128];       /* Rime schema id, e.g. "luna_pinyin" */
     char mode_label[128];    /* Rime schema name, e.g. "朙月拼音" */
+    char profile_id[128];
+    char profile_label[128];
     char icon[160];           /* Resolved freedesktop icon name */
     char display_label[128];   /* schema name or "中" / "A" */
     TypioKeyboardEngineMode status;

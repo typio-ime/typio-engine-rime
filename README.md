@@ -2,10 +2,10 @@
 
 The [Rime](https://rime.im/) input engine for the
 [Typio](https://github.com/) input method framework, packaged as a
-standalone worker.
+standalone engine executable.
 
 It builds to `typio-engine-rime`, which a Typio host starts as an
-out-of-process worker from the `typio-engine-rime.toml` manifest.
+out-of-process engine from the `typio-engine-rime.toml` manifest.
 
 ## Building
 

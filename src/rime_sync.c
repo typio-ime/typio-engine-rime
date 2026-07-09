@@ -136,6 +136,10 @@ bool typio_rime_sync_context(TypioRimeSession *session,
             comp.selected = rime_context.menu.highlighted_candidate_index;
             comp.has_prev = rime_context.menu.page_no > 0;
             comp.has_next = !rime_context.menu.is_last_page;
+            comp.host_managed_selection =
+                TYPIO_HOST_SEL_NAVIGATE |
+                TYPIO_HOST_SEL_COMMIT |
+                TYPIO_HOST_SEL_INDEX_PICK;
             has_candidates = true;
         }
     }

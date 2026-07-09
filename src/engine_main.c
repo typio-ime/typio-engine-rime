@@ -31,7 +31,7 @@ typedef struct {
     TypioKeyboardEngine *keyboard;
     TypioVoiceEngine *voice;
     TypioEngine *base;
-} Worker;
+} EngineProcess;
 
 static void write_hex(FILE *out, const char *text) {
     static const char hex[] = "0123456789abcdef";
@@ -166,7 +166,8 @@ static void composition_cb(TypioInputContext *ctx,
     fputc('\n', out);
 }
 
-static bool worker_init(Worker *worker) {
+static bool engine_process_init(EngineProcess *engine,
+                                const TypioInstanceConfig *config) {
     if (typio_engine_get_config_schema) {
         size_t count = 0;
         const TypioConfigField *fields = typio_engine_get_config_schema(&count);
@@ -175,55 +176,55 @@ static bool worker_init(Worker *worker) {
         }
     }
 
-    worker->info = typio_engine_get_info();
-    if (!worker->info) {
+    engine->info = typio_engine_get_info();
+    if (!engine->info) {
         fprintf(stderr, "typio-engine: engine returned null info\n");
         return false;
     }
 
-    if (worker->info->type == TYPIO_ENGINE_TYPE_VOICE) {
+    if (engine->info->type == TYPIO_ENGINE_TYPE_VOICE) {
         if (!typio_voice_engine_create) {
             fprintf(stderr, "typio-engine: missing voice factory\n");
             return false;
         }
-        worker->voice = typio_voice_engine_create();
-        worker->base = worker->voice ? &worker->voice->base : NULL;
+        engine->voice = typio_voice_engine_create();
+        engine->base = engine->voice ? &engine->voice->base : NULL;
     } else {
         if (!typio_keyboard_engine_create) {
             fprintf(stderr, "typio-engine: missing keyboard factory\n");
             return false;
         }
-        worker->keyboard = typio_keyboard_engine_create();
-        worker->base = worker->keyboard ? &worker->keyboard->base : NULL;
+        engine->keyboard = typio_keyboard_engine_create();
+        engine->base = engine->keyboard ? &engine->keyboard->base : NULL;
     }
-    if (!worker->base || !worker->base->base_ops) {
+    if (!engine->base || !engine->base->base_ops) {
         fprintf(stderr, "typio-engine: factory returned invalid engine\n");
         return false;
     }
 
-    worker->instance = typio_instance_new();
-    if (!worker->instance || typio_instance_init(worker->instance) != TYPIO_OK) {
+    engine->instance = typio_instance_new_with_config(config);
+    if (!engine->instance || typio_instance_init(engine->instance) != TYPIO_OK) {
         fprintf(stderr, "typio-engine: failed to create local instance\n");
         return false;
     }
-    worker->ctx = typio_instance_create_context(worker->instance);
-    if (!worker->ctx) {
+    engine->ctx = typio_instance_create_context(engine->instance);
+    if (!engine->ctx) {
         fprintf(stderr, "typio-engine: failed to create local context\n");
         return false;
     }
-    typio_input_context_set_commit_callback(worker->ctx, commit_cb, stdout);
-    typio_input_context_set_composition_callback(worker->ctx, composition_cb, stdout);
+    typio_input_context_set_commit_callback(engine->ctx, commit_cb, stdout);
+    typio_input_context_set_composition_callback(engine->ctx, composition_cb, stdout);
 
-    worker->base->instance = worker->instance;
-    if (worker->base->base_ops->init) {
-        TypioResult result = worker->base->base_ops->init(worker->base,
-                                                          worker->instance);
+    engine->base->instance = engine->instance;
+    if (engine->base->base_ops->init) {
+        TypioResult result = engine->base->base_ops->init(engine->base,
+                                                          engine->instance);
         if (result != TYPIO_OK) {
             fprintf(stderr, "typio-engine: engine init failed: %d\n", result);
             return false;
         }
     }
-    worker->base->initialized = true;
+    engine->base->initialized = true;
     return true;
 }
 
@@ -239,17 +240,17 @@ static bool worker_init(Worker *worker) {
  * Freeing the engine before the instance would finalise the backend and
  * free the state out from under the session destructors — a use-after-free
  * crash on exit. */
-static void worker_destroy(Worker *worker) {
-    if (worker->base && worker->base->base_ops->deactivate) {
-        worker->base->base_ops->deactivate(worker->base);
+static void engine_process_destroy(EngineProcess *engine) {
+    if (engine->base && engine->base->base_ops->deactivate) {
+        engine->base->base_ops->deactivate(engine->base);
     }
-    if (worker->instance) {
-        typio_instance_free(worker->instance);
-        worker->instance = NULL;
+    if (engine->instance) {
+        typio_instance_free(engine->instance);
+        engine->instance = NULL;
     }
-    if (worker->base) {
-        typio_engine_free(worker->base);
-        worker->base = NULL;
+    if (engine->base) {
+        typio_engine_free(engine->base);
+        engine->base = NULL;
     }
 }
 
@@ -301,7 +302,7 @@ static void write_availability(TypioEngineAvailability availability) {
     }
 }
 
-static void handle_process_key(Worker *worker, char *save) {
+static void handle_process_key(EngineProcess *engine, char *save) {
     (void)field_next(&save);
     const char *state = field_next(&save);
     const char *keycode = field_next(&save);
@@ -312,8 +313,8 @@ static void handle_process_key(Worker *worker, char *save) {
     const char *repeat = field_next(&save);
     const char *base_keysym = field_next(&save);
 
-    if (!worker->keyboard || !worker->keyboard->keyboard ||
-        !worker->keyboard->keyboard->process_key) {
+    if (!engine->keyboard || !engine->keyboard->keyboard ||
+        !engine->keyboard->keyboard->process_key) {
         fputs("RESULT\tNOT_HANDLED\n", stdout);
         return;
     }
@@ -331,15 +332,15 @@ static void handle_process_key(Worker *worker, char *save) {
         .is_repeat = repeat && strcmp(repeat, "1") == 0,
         .base_keysym = parse_u32(base_keysym),
     };
-    write_key_result(worker->keyboard->keyboard->process_key(worker->keyboard,
-                                                             worker->ctx,
+    write_key_result(engine->keyboard->keyboard->process_key(engine->keyboard,
+                                                             engine->ctx,
                                                              &event));
 }
 
-static void handle_process_audio(Worker *worker, char *save) {
+static void handle_process_audio(EngineProcess *engine, char *save) {
     const char *payload = field_next(&save);
-    if (!worker->voice || !worker->voice->voice ||
-        !worker->voice->voice->process_audio || !payload) {
+    if (!engine->voice || !engine->voice->voice ||
+        !engine->voice->voice->process_audio || !payload) {
         return;
     }
     size_t byte_len = 0;
@@ -348,8 +349,8 @@ static void handle_process_audio(Worker *worker, char *save) {
         free(bytes);
         return;
     }
-    char *text = worker->voice->voice->process_audio(
-        worker->voice, (const float *)bytes, byte_len / sizeof(float));
+    char *text = engine->voice->voice->process_audio(
+        engine->voice, (const float *)bytes, byte_len / sizeof(float));
     free(bytes);
     if (text && *text) {
         fputs("TEXT\t", stdout);
@@ -359,20 +360,20 @@ static void handle_process_audio(Worker *worker, char *save) {
     free(text);
 }
 
-static void handle_list_modes(Worker *worker) {
-    if (!worker->keyboard || !worker->keyboard->keyboard ||
-        !worker->keyboard->keyboard->list_modes) {
+static void handle_list_modes(EngineProcess *engine) {
+    if (!engine->keyboard || !engine->keyboard->keyboard ||
+        !engine->keyboard->keyboard->list_modes) {
         fputs("OK\n", stdout);
         return;
     }
     const TypioKeyboardEngineMode *active = NULL;
-    if (worker->keyboard->keyboard->get_active_mode) {
-        active = worker->keyboard->keyboard->get_active_mode(worker->keyboard,
-                                                             worker->ctx);
+    if (engine->keyboard->keyboard->get_active_mode) {
+        active = engine->keyboard->keyboard->get_active_mode(engine->keyboard,
+                                                             engine->ctx);
     }
     size_t count = 0;
     const TypioKeyboardEngineMode *modes =
-        worker->keyboard->keyboard->list_modes(worker->keyboard, &count);
+        engine->keyboard->keyboard->list_modes(engine->keyboard, &count);
     for (size_t i = 0; modes && i < count; i++) {
         bool is_active = active && active->id && modes[i].id &&
                          strcmp(active->id, modes[i].id) == 0;
@@ -380,41 +381,41 @@ static void handle_list_modes(Worker *worker) {
     }
 }
 
-static void handle_get_active_mode(Worker *worker) {
-    if (!worker->keyboard || !worker->keyboard->keyboard ||
-        !worker->keyboard->keyboard->get_active_mode) {
+static void handle_get_active_mode(EngineProcess *engine) {
+    if (!engine->keyboard || !engine->keyboard->keyboard ||
+        !engine->keyboard->keyboard->get_active_mode) {
         fputs("OK\n", stdout);
         return;
     }
     const TypioKeyboardEngineMode *mode =
-        worker->keyboard->keyboard->get_active_mode(worker->keyboard, worker->ctx);
+        engine->keyboard->keyboard->get_active_mode(engine->keyboard, engine->ctx);
     write_mode_line("ACTIVE_MODE", mode, true);
 }
 
 /* Append an ACTIVE_MODE line reporting the engine's current keyboard mode.
  *
- * A worker is host-driven and has no asynchronous channel, so the reply to any
+ * An engine is host-driven and has no asynchronous channel, so the reply to any
  * request that may have flipped the internal mode is the only place to surface
  * it. The framework caches the reported mode and notifies the host's indicator
  * and tray on a transition. Emits nothing when the engine reports no mode;
  * never prints OK/RESULT, so it is safe to call after a branch's own reply. */
-static void emit_active_mode(Worker *worker) {
-    if (!worker->keyboard || !worker->keyboard->keyboard ||
-        !worker->keyboard->keyboard->get_active_mode) {
+static void emit_active_mode(EngineProcess *engine) {
+    if (!engine->keyboard || !engine->keyboard->keyboard ||
+        !engine->keyboard->keyboard->get_active_mode) {
         return;
     }
     const TypioKeyboardEngineMode *mode =
-        worker->keyboard->keyboard->get_active_mode(worker->keyboard, worker->ctx);
+        engine->keyboard->keyboard->get_active_mode(engine->keyboard, engine->ctx);
     if (mode) {
         write_mode_line("ACTIVE_MODE", mode, true);
     }
 }
 
-static void handle_set_active_mode(Worker *worker, char *save) {
+static void handle_set_active_mode(EngineProcess *engine, char *save) {
     (void)field_next(&save);
     const char *encoded_mode_id = field_next(&save);
-    if (!worker->keyboard || !worker->keyboard->keyboard ||
-        !worker->keyboard->keyboard->set_active_mode) {
+    if (!engine->keyboard || !engine->keyboard->keyboard ||
+        !engine->keyboard->keyboard->set_active_mode) {
         fputs("ERR\tset_active_mode unsupported\n", stdout);
         return;
     }
@@ -427,8 +428,8 @@ static void handle_set_active_mode(Worker *worker, char *save) {
         }
     }
     TypioResult result =
-        worker->keyboard->keyboard->set_active_mode(worker->keyboard,
-                                                    worker->ctx,
+        engine->keyboard->keyboard->set_active_mode(engine->keyboard,
+                                                    engine->ctx,
                                                     mode_id);
     free(mode_id);
     if (result == TYPIO_OK) {
@@ -438,17 +439,17 @@ static void handle_set_active_mode(Worker *worker, char *save) {
     }
 }
 
-static void handle_commit_candidate(Worker *worker, char *save) {
+static void handle_commit_candidate(EngineProcess *engine, char *save) {
     (void)field_next(&save);
     const char *candidate_index = field_next(&save);
-    if (!worker->keyboard || !worker->keyboard->keyboard ||
-        !worker->keyboard->keyboard->commit_candidate) {
+    if (!engine->keyboard || !engine->keyboard->keyboard ||
+        !engine->keyboard->keyboard->commit_candidate) {
         fputs("ERR\tcommit_candidate unsupported\n", stdout);
         return;
     }
     TypioResult result =
-        worker->keyboard->keyboard->commit_candidate(worker->keyboard,
-                                                     worker->ctx,
+        engine->keyboard->keyboard->commit_candidate(engine->keyboard,
+                                                     engine->ctx,
                                                      (int)strtol(candidate_index ? candidate_index : "0",
                                                                  NULL,
                                                                  10));
@@ -459,7 +460,7 @@ static void handle_commit_candidate(Worker *worker, char *save) {
     }
 }
 
-static bool handle_request(Worker *worker, char *line) {
+static bool handle_request(EngineProcess *engine, char *line) {
     char *save = NULL;
     char *op = strtok_r(line, "\t", &save);
     if (!op) {
@@ -471,49 +472,49 @@ static bool handle_request(Worker *worker, char *line) {
         return false;
     } else if (strcmp(op, "init") == 0 || strcmp(op, "reload-config") == 0) {
         if (strcmp(op, "reload-config") == 0 &&
-            worker->base->base_ops->reload_config) {
-            (void)worker->base->base_ops->reload_config(worker->base);
+            engine->base->base_ops->reload_config) {
+            (void)engine->base->base_ops->reload_config(engine->base);
         }
         fputs("OK\n", stdout);
     } else if (strcmp(op, "deactivate") == 0) {
-        if (worker->base->base_ops->deactivate) {
-            worker->base->base_ops->deactivate(worker->base);
+        if (engine->base->base_ops->deactivate) {
+            engine->base->base_ops->deactivate(engine->base);
         }
         fputs("OK\n", stdout);
     } else if (strcmp(op, "focus-in") == 0) {
-        if (worker->base->base_ops->focus_in) {
-            worker->base->base_ops->focus_in(worker->base, worker->ctx);
+        if (engine->base->base_ops->focus_in) {
+            engine->base->base_ops->focus_in(engine->base, engine->ctx);
         }
         fputs("OK\n", stdout);
-        emit_active_mode(worker);
+        emit_active_mode(engine);
     } else if (strcmp(op, "focus-out") == 0) {
-        if (worker->base->base_ops->focus_out) {
-            worker->base->base_ops->focus_out(worker->base, worker->ctx);
+        if (engine->base->base_ops->focus_out) {
+            engine->base->base_ops->focus_out(engine->base, engine->ctx);
         }
         fputs("OK\n", stdout);
     } else if (strcmp(op, "reset") == 0) {
-        if (worker->base->base_ops->reset) {
-            worker->base->base_ops->reset(worker->base, worker->ctx);
+        if (engine->base->base_ops->reset) {
+            engine->base->base_ops->reset(engine->base, engine->ctx);
         }
         fputs("OK\n", stdout);
-        emit_active_mode(worker);
+        emit_active_mode(engine);
     } else if (strcmp(op, "process-key") == 0) {
-        handle_process_key(worker, save);
-        emit_active_mode(worker);
+        handle_process_key(engine, save);
+        emit_active_mode(engine);
     } else if (strcmp(op, "process-audio") == 0) {
-        handle_process_audio(worker, save);
+        handle_process_audio(engine, save);
     } else if (strcmp(op, "list-modes") == 0) {
-        handle_list_modes(worker);
+        handle_list_modes(engine);
     } else if (strcmp(op, "get-active-mode") == 0) {
-        handle_get_active_mode(worker);
+        handle_get_active_mode(engine);
     } else if (strcmp(op, "set-active-mode") == 0) {
-        handle_set_active_mode(worker, save);
-        emit_active_mode(worker);
+        handle_set_active_mode(engine, save);
+        emit_active_mode(engine);
     } else if (strcmp(op, "commit-candidate") == 0) {
-        handle_commit_candidate(worker, save);
+        handle_commit_candidate(engine, save);
     } else if (strcmp(op, "availability") == 0) {
-        if (worker->base->base_ops->availability) {
-            write_availability(worker->base->base_ops->availability(worker->base));
+        if (engine->base->base_ops->availability) {
+            write_availability(engine->base->base_ops->availability(engine->base));
         } else {
             write_availability(TYPIO_ENGINE_READY);
         }
@@ -525,34 +526,51 @@ static bool handle_request(Worker *worker, char *line) {
     return true;
 }
 
-int main(void) {
-    Worker worker = {0};
+static TypioInstanceConfig config_from_args(int argc, char **argv) {
+    TypioInstanceConfig config = {0};
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--config-dir") == 0 && i + 1 < argc) {
+            config.config_dir = argv[++i];
+        } else if (strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc) {
+            config.data_dir = argv[++i];
+        } else if (strcmp(argv[i], "--state-dir") == 0 && i + 1 < argc) {
+            config.state_dir = argv[++i];
+        }
+    }
+
+    return config;
+}
+
+int main(int argc, char **argv) {
+    EngineProcess engine = {0};
+    TypioInstanceConfig config = config_from_args(argc, argv);
     int protocol_fd = TYPIO_ENGINE_PROTOCOL_FD;
     const char *fd_env = getenv("TYPIO_ENGINE_FD");
     if (fd_env && *fd_env) {
         protocol_fd = (int)strtol(fd_env, NULL, 10);
     }
     typio_engine_response_out = stderr;
-    if (!worker_init(&worker)) {
-        worker_destroy(&worker);
+    if (!engine_process_init(&engine, &config)) {
+        engine_process_destroy(&engine);
         return 1;
     }
 
     const char *engine_type =
-        (worker.info && worker.info->type == TYPIO_ENGINE_TYPE_KEYBOARD)
+        (engine.info && engine.info->type == TYPIO_ENGINE_TYPE_KEYBOARD)
             ? "keyboard"
             : "voice";
     if (!typio_engine_protocol_send_hello(protocol_fd,
-                                     worker.info ? worker.info->name : "engine",
+                                     engine.info ? engine.info->name : "engine",
                                      engine_type)) {
-        worker_destroy(&worker);
+        engine_process_destroy(&engine);
         return 1;
     }
     TypioEngineProtocolFrame host_hello;
     if (!typio_engine_protocol_read_frame(protocol_fd, &host_hello) ||
         host_hello.message_type != TYPIO_ENGINE_PROTOCOL_HOST_HELLO) {
         typio_engine_protocol_frame_free(&host_hello);
-        worker_destroy(&worker);
+        engine_process_destroy(&engine);
         return 1;
     }
     typio_engine_protocol_frame_free(&host_hello);
@@ -587,7 +605,7 @@ int main(void) {
             continue;
         }
         typio_engine_response_out = mem;
-        (void)handle_request(&worker, line);
+        (void)handle_request(&engine, line);
         fclose(mem);
         typio_engine_response_out = stderr;
         typio_engine_protocol_send_response(protocol_fd,
@@ -598,6 +616,6 @@ int main(void) {
         typio_engine_protocol_frame_free(&frame);
     }
 
-    worker_destroy(&worker);
+    engine_process_destroy(&engine);
     return 0;
 }

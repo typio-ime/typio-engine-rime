@@ -286,6 +286,41 @@ static TypioKeyProcessResult typio_rime_process_key(TypioKeyboardEngine *engine,
     return TYPIO_KEY_HANDLED;
 }
 
+static TypioResult typio_rime_commit_candidate(TypioKeyboardEngine *engine,
+                                               TypioInputContext *ctx,
+                                               int candidate_index) {
+    TypioEngine *base = (TypioEngine *)engine;
+    TypioRimeSession *session;
+    bool committed;
+
+    if (!engine || !ctx || candidate_index < 0) {
+        return TYPIO_ERROR_INVALID_ARGUMENT;
+    }
+
+    if (typio_rime_availability(base) != TYPIO_ENGINE_READY) {
+        return TYPIO_ERROR_ENGINE_NOT_AVAILABLE;
+    }
+
+    session = typio_rime_get_session(base, ctx, false);
+    if (!session) {
+        return TYPIO_ERROR_NOT_FOUND;
+    }
+
+    if (!session->state->api->select_candidate_on_current_page(
+            session->session_id, (size_t)candidate_index)) {
+        return TYPIO_ERROR_NOT_FOUND;
+    }
+
+    committed = typio_rime_flush_commit(session, ctx);
+    if (!committed) {
+        (void)typio_rime_sync_context(session, ctx);
+        return TYPIO_ERROR;
+    }
+
+    (void)typio_rime_sync_context(session, ctx);
+    return TYPIO_OK;
+}
+
 static void typio_rime_apply_runtime_config(TypioEngine *engine) {
     TypioInputContext *ctx;
     TypioRimeSession *session;
@@ -397,6 +432,7 @@ static const TypioEngineBaseOps typio_rime_base_ops = {
 
 static const TypioKeyboardEngineOps typio_rime_keyboard_ops = {
     .process_key = typio_rime_process_key,
+    .commit_candidate = typio_rime_commit_candidate,
     .list_modes = typio_rime_list_modes,
     .get_active_mode = typio_rime_get_active_mode,
     .set_active_mode = typio_rime_set_active_mode,
@@ -416,7 +452,7 @@ static TypioKeyboardEngine *typio_rime_engine_create(void) {
 /* Config schema (ADR-0008)                                                   */
 /* -------------------------------------------------------------------------- */
 /*
- * Declared before worker initialization so the host knows about rime's knobs without
+ * Declared before engine initialization so the host knows about rime's knobs without
  * having to instantiate the engine. The librime-runtime schema choices are
  * intentionally not baked in here (they depend on what is installed); the
  * `schema` field is a free-form STRING and the engine validates the choice
