@@ -18,6 +18,7 @@ static FILE *typio_engine_response_out;
 #define TYPIO_WEAK
 #endif
 
+TYPIO__EXTERN_C const TypioAbiVersion *typio_engine_abi_version(void);
 TYPIO__EXTERN_C const TypioEngineInfo *typio_engine_get_info(void);
 TYPIO__EXTERN_C TypioKeyboardEngine *typio_keyboard_engine_create(void) TYPIO_WEAK;
 TYPIO__EXTERN_C TypioVoiceEngine *typio_voice_engine_create(void) TYPIO_WEAK;
@@ -31,6 +32,8 @@ typedef struct {
     TypioKeyboardEngine *keyboard;
     TypioVoiceEngine *voice;
     TypioEngine *base;
+    const TypioConfigField *schema;
+    size_t schema_count;
 } EngineProcess;
 
 static void write_hex(FILE *out, const char *text) {
@@ -126,6 +129,17 @@ static void write_mode_line(const char *prefix,
     fprintf(stdout, "\t%d\t%d\n", active ? 1 : 0, (int)mode->salience);
 }
 
+static void write_command_line(const TypioEngineCommand *command) {
+    if (!command || !command->id || !*command->id) {
+        return;
+    }
+    fputs("COMMAND\t", stdout);
+    write_hex_field(stdout, command->id);
+    fputc('\t', stdout);
+    write_hex_field(stdout, command->label);
+    fputc('\n', stdout);
+}
+
 static void commit_cb(TypioInputContext *ctx, const char *text, void *user_data) {
     (void)ctx;
     (void)user_data;
@@ -166,13 +180,26 @@ static void composition_cb(TypioInputContext *ctx,
     fputc('\n', out);
 }
 
-static bool engine_process_init(EngineProcess *engine,
-                                const TypioInstanceConfig *config) {
+static bool engine_process_prepare(EngineProcess *engine) {
+    const TypioAbiVersion *abi = typio_engine_abi_version();
+    if (!typio_engine_abi_check(abi)) {
+        fprintf(stderr,
+                "typio-engine: incompatible ABI %u.%u (runtime %u.%u)\n",
+                abi ? abi->major : UINT32_MAX,
+                abi ? abi->minor : UINT32_MAX,
+                TYPIO_ENGINE_ABI_MAJOR,
+                TYPIO_ENGINE_ABI_MINOR);
+        return false;
+    }
+
     if (typio_engine_get_config_schema) {
-        size_t count = 0;
-        const TypioConfigField *fields = typio_engine_get_config_schema(&count);
-        if (fields && count > 0) {
-            typio_config_schema_register_many(fields, count);
+        engine->schema =
+            typio_engine_get_config_schema(&engine->schema_count);
+        if (engine->schema && engine->schema_count > 0 &&
+            typio_config_schema_register_many(engine->schema,
+                                              engine->schema_count) != TYPIO_OK) {
+            fprintf(stderr, "typio-engine: invalid config schema\n");
+            return false;
         }
     }
 
@@ -181,7 +208,11 @@ static bool engine_process_init(EngineProcess *engine,
         fprintf(stderr, "typio-engine: engine returned null info\n");
         return false;
     }
+    return true;
+}
 
+static bool engine_process_start(EngineProcess *engine,
+                                 const TypioInstanceConfig *config) {
     if (engine->info->type == TYPIO_ENGINE_TYPE_VOICE) {
         if (!typio_voice_engine_create) {
             fprintf(stderr, "typio-engine: missing voice factory\n");
@@ -199,6 +230,14 @@ static bool engine_process_init(EngineProcess *engine,
     }
     if (!engine->base || !engine->base->base_ops) {
         fprintf(stderr, "typio-engine: factory returned invalid engine\n");
+        return false;
+    }
+    if ((engine->info->type == TYPIO_ENGINE_TYPE_VOICE &&
+         (!engine->voice->voice || !engine->voice->voice->process_audio)) ||
+        (engine->info->type == TYPIO_ENGINE_TYPE_KEYBOARD &&
+         (!engine->keyboard->keyboard ||
+          !engine->keyboard->keyboard->process_key))) {
+        fprintf(stderr, "typio-engine: missing required modality operation\n");
         return false;
     }
 
@@ -226,6 +265,70 @@ static bool engine_process_init(EngineProcess *engine,
     }
     engine->base->initialized = true;
     return true;
+}
+
+static void write_schema_hello(FILE *out, const TypioConfigField *field) {
+    char default_value[64] = "";
+    switch (field->type) {
+    case TYPIO_FIELD_STRING:
+        break;
+    case TYPIO_FIELD_INT:
+        snprintf(default_value, sizeof(default_value), "%d", field->def.i);
+        break;
+    case TYPIO_FIELD_BOOL:
+        snprintf(default_value, sizeof(default_value), "%s",
+                 field->def.b ? "true" : "false");
+        break;
+    case TYPIO_FIELD_FLOAT:
+        snprintf(default_value, sizeof(default_value), "%.17g", field->def.f);
+        break;
+    }
+
+    fputs("\nSCHEMA\t", out);
+    write_hex_field(out, field->key);
+    fprintf(out, "\t%d\t", (int)field->type);
+    write_hex_field(out, field->type == TYPIO_FIELD_STRING
+                             ? field->def.s
+                             : default_value);
+    fputc('\t', out);
+    write_hex_field(out, field->ui_label);
+    fputc('\t', out);
+    write_hex_field(out, field->ui_section);
+    fprintf(out, "\t%d\t%d\t%d\t",
+            field->ui_min, field->ui_max, field->ui_step);
+    for (size_t i = 0; field->ui_options && field->ui_options[i]; i++) {
+        if (i) {
+            fputc(',', out);
+        }
+        write_hex_field(out, field->ui_options[i]);
+    }
+    fputc('\t', out);
+    write_hex_field(out, field->runtime_property);
+}
+
+static bool send_engine_hello(const EngineProcess *engine, int protocol_fd) {
+    char *payload = NULL;
+    size_t payload_len = 0;
+    FILE *out = open_memstream(&payload, &payload_len);
+    if (!out) {
+        return false;
+    }
+    const char *engine_type =
+        engine->info->type == TYPIO_ENGINE_TYPE_KEYBOARD
+            ? "keyboard"
+            : "voice";
+    fprintf(out, "protocol\t1.0\nengine\t%s\ntype\t%s",
+            engine->info->name ? engine->info->name : "",
+            engine_type);
+    for (size_t i = 0; engine->schema && i < engine->schema_count; i++) {
+        write_schema_hello(out, &engine->schema[i]);
+    }
+    bool closed = fclose(out) == 0;
+    bool sent = closed &&
+        typio_engine_protocol_write_frame(protocol_fd,
+            TYPIO_ENGINE_PROTOCOL_ENGINE_HELLO, 0, payload, payload_len);
+    free(payload);
+    return sent;
 }
 
 /* Teardown runs active → deactivated → destroyed.
@@ -392,6 +495,44 @@ static void handle_get_active_mode(EngineProcess *engine) {
     write_mode_line("ACTIVE_MODE", mode, true);
 }
 
+static void handle_list_commands(EngineProcess *engine) {
+    if (!engine->base->surface || !engine->base->surface->list_commands) {
+        fputs("OK\n", stdout);
+        return;
+    }
+    size_t count = 0;
+    const TypioEngineCommand *commands =
+        engine->base->surface->list_commands(engine->base, &count);
+    for (size_t i = 0; commands && i < count; i++) {
+        write_command_line(&commands[i]);
+    }
+}
+
+static void handle_invoke_command(EngineProcess *engine, char *save) {
+    const char *encoded_id = field_next(&save);
+    if (!engine->base->surface || !engine->base->surface->invoke_command) {
+        fputs("ERR\tNOT_SUPPORTED\n", stdout);
+        return;
+    }
+    char *id = decode_hex_string(encoded_id ? encoded_id : "");
+    if (!id || !*id) {
+        free(id);
+        fputs("ERR\tinvalid command id\n", stdout);
+        return;
+    }
+    TypioResult result = engine->base->surface->invoke_command(engine->base, id);
+    free(id);
+    if (result == TYPIO_OK) {
+        fputs("OK\n", stdout);
+    } else if (result == TYPIO_ERROR_NOT_FOUND) {
+        fputs("ERR\tNOT_FOUND\n", stdout);
+    } else if (result == TYPIO_ERROR_NOT_SUPPORTED) {
+        fputs("ERR\tNOT_SUPPORTED\n", stdout);
+    } else {
+        fprintf(stdout, "ERR\tinvoke_command failed: %d\n", result);
+    }
+}
+
 /* Append an ACTIVE_MODE line reporting the engine's current keyboard mode.
  *
  * An engine is host-driven and has no asynchronous channel, so the reply to any
@@ -507,6 +648,10 @@ static bool handle_request(EngineProcess *engine, char *line) {
         handle_list_modes(engine);
     } else if (strcmp(op, "get-active-mode") == 0) {
         handle_get_active_mode(engine);
+    } else if (strcmp(op, "list-commands") == 0) {
+        handle_list_commands(engine);
+    } else if (strcmp(op, "invoke-command") == 0) {
+        handle_invoke_command(engine, save);
     } else if (strcmp(op, "set-active-mode") == 0) {
         handle_set_active_mode(engine, save);
         emit_active_mode(engine);
@@ -518,6 +663,10 @@ static bool handle_request(EngineProcess *engine, char *line) {
         } else {
             write_availability(TYPIO_ENGINE_READY);
         }
+        /* Surface the current mode alongside availability so the host can
+         * detect READY + mode in one round-trip, without waiting for a
+         * separate get-active-mode or the next process-key. */
+        emit_active_mode(engine);
     } else {
         fprintf(stdout, "ERR\tunknown request: %s\n", op);
     }
@@ -551,18 +700,12 @@ int main(int argc, char **argv) {
         protocol_fd = (int)strtol(fd_env, NULL, 10);
     }
     typio_engine_response_out = stderr;
-    if (!engine_process_init(&engine, &config)) {
+    if (!engine_process_prepare(&engine)) {
         engine_process_destroy(&engine);
         return 1;
     }
 
-    const char *engine_type =
-        (engine.info && engine.info->type == TYPIO_ENGINE_TYPE_KEYBOARD)
-            ? "keyboard"
-            : "voice";
-    if (!typio_engine_protocol_send_hello(protocol_fd,
-                                     engine.info ? engine.info->name : "engine",
-                                     engine_type)) {
+    if (!send_engine_hello(&engine, protocol_fd)) {
         engine_process_destroy(&engine);
         return 1;
     }
@@ -574,6 +717,10 @@ int main(int argc, char **argv) {
         return 1;
     }
     typio_engine_protocol_frame_free(&host_hello);
+    if (!engine_process_start(&engine, &config)) {
+        engine_process_destroy(&engine);
+        return 1;
+    }
 
     while (true) {
         TypioEngineProtocolFrame frame;

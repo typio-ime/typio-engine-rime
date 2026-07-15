@@ -103,6 +103,10 @@ typedef struct TypioRimeState {
     bool deploy_requested;
     TypioRimeControl control;
     TypioRimeModeListBuf mode_list;
+    /* Cached default mode returned by get_active_mode when no session
+     * exists yet (deploy still running). Built from config.schema so
+     * the host always sees a non-empty mode id. */
+    TypioKeyboardEngineMode default_mode_cache;
 } TypioRimeState;
 
 /* Backing storage for a TypioKeyboardEngineMode built from RimeStatus. The mode's

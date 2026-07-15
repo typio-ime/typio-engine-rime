@@ -9,11 +9,12 @@
 
 ## Build
 
-The following assumes `libtypio` is checked out as a sibling directory
-(`../libtypio`). Adjust the path if your layout differs.
+Build `typio-core` from the Typio workspace first when libtypio is not
+installed system-wide. Adjust `/path/to/typio` for your checkout.
 
 ```sh
-export PKG_CONFIG_PATH=../libtypio/target/release:$PKG_CONFIG_PATH
+cargo build --release -p typio-core --manifest-path /path/to/typio/Cargo.toml
+export PKG_CONFIG_PATH=/path/to/typio/target/release:$PKG_CONFIG_PATH
 meson setup build
 ninja -C build
 ```
@@ -23,12 +24,12 @@ To also build the integration tests, append `-Dbuild_tests=true` to the
 
 ## Development Run
 
-From the `typio-linux` repository:
+With a release build of the Typio workspace:
 
 ```sh
-LD_LIBRARY_PATH=../libtypio/target/release \
-  ./build/src/typio --verbose \
-  --engine-dir ../typio-engine-rime/build
+LD_LIBRARY_PATH=/path/to/typio/target/release \
+  /path/to/typio/target/release/typio --verbose \
+  --engine-dir "$PWD/build"
 ```
 
 The build directory contains `typio-engine-rime` and its development manifest.

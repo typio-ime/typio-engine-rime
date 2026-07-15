@@ -7,7 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Inactive schema discovery.** The worker publishes Rime's typed config
+  fields in EngineHello before constructing librime, allowing the host and
+  settings clients to inspect the schema without activating Rime.
+
+### Fixed
+
+- **Empty mode id before first session.** `get_active_mode` returned a default
+  mode with `id = ""` when no session existed yet (deploy still running). The
+  framework silently drops empty ids, leaving the host indicator blank until
+  the first successful key press after deploy. The engine now caches a
+  provisional mode built from the configured schema id so the host always
+  receives a non-empty mode id.
+- **Mode not published after deploy.** When librime's deploy finished
+  asynchronously, the engine became READY but never published its mode to the
+  host. If a context was already focused, the engine now eagerly creates a
+  session and publishes the mode in the deploy-success notification handler.
+- **Availability reply carries mode.** The `availability` worker request now
+  appends an `ACTIVE_MODE` line so the host can detect readiness and current
+  mode in a single round-trip, without waiting for the next `process-key`.
+
 ### Changed
+
+- **ABI compatibility gate.** The worker validates the engine's exported ABI
+  version before reading schema metadata or constructing librime state.
 
 - **Host-managed candidate selection.** Rime now marks candidate menus with
   host-managed navigation, Space commit, and digit-pick flags, and implements

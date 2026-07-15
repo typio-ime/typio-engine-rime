@@ -1,7 +1,7 @@
 # typio-engine-rime
 
 The [Rime](https://rime.im/) input engine for the
-[Typio](https://github.com/) input method framework, packaged as a
+[Typio](https://github.com/typio-ime/typio) input method framework, packaged as a
 standalone engine executable.
 
 It builds to `typio-engine-rime`, which a Typio host starts as an
@@ -9,7 +9,7 @@ out-of-process engine from the `typio-engine-rime.toml` manifest.
 
 ## Building
 
-Requires the [libtypio](https://github.com/ming2k/libtypio) engine ABI
+Requires the [Typio](https://github.com/typio-ime/typio) engine ABI
 (provides `typio-engine-abi.pc`) and `librime`.
 
 ```sh
@@ -18,11 +18,12 @@ ninja -C build
 ninja -C build install
 ```
 
-If libtypio is not installed system-wide, point pkg-config at a local
-checkout:
+If libtypio is not installed system-wide, build `typio-core` in a local Typio
+workspace and point pkg-config at its release output:
 
 ```sh
-PKG_CONFIG_PATH=/path/to/libtypio/target/release meson setup build
+cargo build --release -p typio-core --manifest-path /path/to/typio/Cargo.toml
+PKG_CONFIG_PATH=/path/to/typio/target/release meson setup build
 ```
 
 ### Local debugging install

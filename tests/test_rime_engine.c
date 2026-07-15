@@ -48,11 +48,12 @@ static const TypioEngineInfo rime_engine_info = {
     .optional_capabilities = rime_optional_caps,
 };
 
-static int test_engine_loader(TypioRegistry *registry,
-                              const char *dir,
-                              void *user_data) {
-    (void)dir;
-    const TypioInstanceConfig *config = user_data;
+static int register_test_engines(TypioInstance *instance,
+                                 const TypioInstanceConfig *config) {
+    TypioRegistry *registry = typio_instance_get_registry(instance);
+    if (!registry) {
+        return 0;
+    }
     int count = 0;
     const char *const basic_argv[] = {TYPIO_TEST_BASIC_ENGINE_PATH, NULL};
     const char *const rime_argv[] = {
@@ -77,16 +78,6 @@ static int test_engine_loader(TypioRegistry *registry,
     }
     return count;
 }
-
-static const char *const test_engine_dirs[] = {
-    "process-test", NULL
-};
-
-#define TEST_SET_ENGINE_DIRS(cfg) do { \
-    (cfg).engine_dirs = test_engine_dirs; \
-    (cfg).plugin_loader = test_engine_loader; \
-    (cfg).plugin_loader_user_data = &(cfg); \
-} while (0)
 
 static int tests_run = 0;
 static int tests_passed = 0;
@@ -362,11 +353,11 @@ TEST(load_and_compose) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
     ASSERT_ACTIVE_KEYBOARD_READY(typio_instance_get_registry(instance));
 
@@ -436,11 +427,11 @@ TEST(switch_to_rime_first_shift_toggles_latin_mode) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "basic"), TYPIO_OK);
     typio_instance_set_status_icon_changed_callback(instance, capture_status_icon, &capture);
 
@@ -497,11 +488,11 @@ TEST(switch_back_to_rime_first_shift_toggles_latin_mode) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
     typio_instance_set_status_icon_changed_callback(instance, capture_status_icon, &capture);
 
@@ -559,11 +550,11 @@ TEST(refocus_preserves_latin_mode) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
     typio_instance_set_status_icon_changed_callback(instance, capture_status_icon, &capture);
 
@@ -623,11 +614,11 @@ TEST(engine_switch_preserves_latin_mode_within_context) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
     typio_instance_set_status_icon_changed_callback(instance, capture_status_icon, &capture);
 
@@ -693,11 +684,11 @@ TEST(selection_navigation_only_updates_candidates) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
 
     TypioInputContext *ctx = typio_instance_create_context(instance);
@@ -777,11 +768,11 @@ TEST(invalid_configured_schema_falls_back_to_available_schema) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
 
     TypioInputContext *ctx = typio_instance_create_context(instance);
@@ -837,11 +828,11 @@ TEST(set_active_mode_restores_native_composition) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
 
     TypioInputContext *ctx = typio_instance_create_context(instance);
@@ -907,11 +898,11 @@ TEST(bare_shift_during_composition_commits_and_toggles) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
     typio_instance_set_status_icon_changed_callback(instance, capture_status_icon, &capture);
 
@@ -987,11 +978,11 @@ TEST(shift_symbol_preserves_shifted_keysym) {
     config.config_dir = config_dir;
     config.data_dir = data_dir;
     config.state_dir = state_dir;
-    TEST_SET_ENGINE_DIRS(config);
 
     TypioInstance *instance = typio_instance_new_with_config(&config);
     ASSERT_NOT_NULL(instance);
     ASSERT_EQ(typio_instance_init(instance), TYPIO_OK);
+    ASSERT_EQ(register_test_engines(instance, &config), 2);
     ASSERT_EQ(typio_registry_set_active_keyboard(typio_instance_get_registry(instance), "rime"), TYPIO_OK);
 
     TypioInputContext *ctx = typio_instance_create_context(instance);

@@ -201,17 +201,10 @@ void typio_rime_publish_status(TypioEngine *engine, RimeSessionId session_id) {
     rime_writeback_schema(engine, buf.mode_id);
 }
 
-/* Fallback used before any session/status exists. */
-static const TypioKeyboardEngineMode typio_rime_default_mode = {
-    .id = "",
-    .label = NULL,
-    .display_label = "中",
-    .icon_name = "typio-rime-symbolic",
-    .profile_id = NULL,
-    .profile_label = NULL,
-    .description = NULL,
-    .salience = TYPIO_STATUS_SALIENCE_NOTABLE,
-};
+/* The default mode is cached in state->default_mode_cache, built once
+ * during init from the configured schema id. This ensures the host always
+ * receives a non-empty mode id even before the first session is created
+ * (deploy still running), so the indicator can populate immediately. */
 
 const TypioKeyboardEngineMode *typio_rime_list_modes(TypioKeyboardEngine *engine,
                                                      size_t *out_count) {
@@ -296,7 +289,7 @@ const TypioKeyboardEngineMode *typio_rime_get_active_mode(TypioKeyboardEngine *e
     TypioRimeSession *session = typio_rime_get_session(base, ctx, false);
 
     if (!session || !state || !state->api) {
-        return &typio_rime_default_mode;
+        return &(state->default_mode_cache);
     }
 
     /* Build into session-owned storage so the returned pointer stays valid

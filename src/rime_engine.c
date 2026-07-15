@@ -38,6 +38,20 @@ static void typio_rime_notification(void *context_object,
             state->maintenance_done = true;
             typio_log_info("Rime: deployment finished");
             typio_rime_set_availability(state, TYPIO_ENGINE_READY, NULL);
+            /* Deploy is done; if a context is already focused, create its
+             * session and publish mode so the host indicator updates
+             * immediately rather than waiting for the next key press. */
+            if (state->engine && state->engine->instance) {
+                TypioInputContext *focused =
+                    typio_instance_get_focused_context(state->engine->instance);
+                if (focused) {
+                    TypioRimeSession *session =
+                        typio_rime_get_session(state->engine, focused, true);
+                    if (session) {
+                        typio_rime_publish_status(state->engine, session->session_id);
+                    }
+                }
+            }
         } else if (strcmp(message_value, "failure") == 0) {
             typio_log_error("Rime: deployment failed");
             typio_rime_set_availability(state,
@@ -102,6 +116,25 @@ static TypioResult typio_rime_init(TypioEngine *engine, TypioInstance *instance)
     state->availability = TYPIO_ENGINE_UNINITIALIZED;
     state->availability_reason = "Rime initializing";
     state->api = rime_get_api();
+
+    /* Build the provisional default mode from the configured schema so the
+     * host always receives a non-empty mode id even before the first
+     * session is created (deploy still running). The cache is rebuilt if
+     * the schema changes. */
+    {
+        TypioRimeState *s = state;
+        TypioKeyboardEngineMode m = {
+            .id = (s->config.schema && *s->config.schema) ? s->config.schema : "",
+            .label = NULL,
+            .display_label = "中",
+            .icon_name = "typio-rime-symbolic",
+            .profile_id = NULL,
+            .profile_label = NULL,
+            .description = NULL,
+            .salience = TYPIO_STATUS_SALIENCE_NOTABLE,
+        };
+        s->default_mode_cache = m;
+    }
     if (!state->api) {
         typio_rime_free_config(&state->config);
         free(state);

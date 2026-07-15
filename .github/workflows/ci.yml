@@ -12,8 +12,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  PKG_CONFIG_PATH: /home/runner/.local/lib/pkgconfig
-  LD_LIBRARY_PATH: /home/runner/.local/lib
+  PKG_CONFIG_PATH: ${{ github.workspace }}/_typio/target/release
+  LD_LIBRARY_PATH: ${{ github.workspace }}/_typio/target/release
 
 jobs:
   build:
@@ -26,22 +26,25 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            meson ninja-build pkg-config librime-dev
+            meson ninja-build pkg-config librime-dev libcurl4-openssl-dev
 
-      - name: Checkout libtypio
+      - name: Checkout Typio
         uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/libtypio
-          path: _libtypio
+          repository: ${{ github.repository_owner }}/typio
+          path: _typio
 
-      - name: Build & install libtypio
-        run: |
-          meson setup _libtypio/build _libtypio \
-            --prefix="$HOME/.local" -Dbuild_tests=false
-          ninja -C _libtypio/build install
+      - name: Checkout Optics manifests
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/optics
+          path: optics
+
+      - name: Build typio-core
+        run: cargo build --release -p typio-core --manifest-path _typio/Cargo.toml
 
       - name: Configure
-        run: meson setup build --prefix="$HOME/.local" -Dbuild_tests=true
+        run: meson setup build --prefix="$HOME/.local" --werror -Dbuild_tests=true
 
       - name: Build
         run: ninja -C build
