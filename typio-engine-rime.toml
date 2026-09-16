@@ -1,0 +1,13 @@
+name = "rime"
+type = "keyboard"
+protocol = "typio-engine-protocol"
+display_name = "Rime"
+description = "Chinese input engine powered by librime."
+author = "Typio"
+icon = "typio-rime-symbolic"
+language = "zh"
+languages = ["zh"]
+command = "./target/release/typio-engine-rime"
+args = []
+required = ["preedit", "candidates"]
+optional = ["prediction", "learning"]

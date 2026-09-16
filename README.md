@@ -19,14 +19,30 @@ ninja -C build install
 ```
 
 If libtypio is not installed system-wide, build `typio-core` in a local Typio
-workspace and point pkg-config at its release output:
+workspace and point pkg-config at its in-tree output. Build `typio-core`
+**directly** (not just the host) so the cdylib lands at
+`target/<profile>/libtypio.so`, the path the generated `typio-engine-abi.pc`
+declares as its `libdir`:
 
 ```sh
+# Debug (matches a `cargo build` host):
+cargo build -p typio-core --manifest-path /path/to/typio/Cargo.toml
+PKG_CONFIG_PATH=/path/to/typio/target/debug meson setup build
+
+# Release:
 cargo build --release -p typio-core --manifest-path /path/to/typio/Cargo.toml
 PKG_CONFIG_PATH=/path/to/typio/target/release meson setup build
 ```
 
-### Local debugging install
+The engine binary records a `RUNPATH` into `target/<profile>/` and loads
+`libtypio.so` from there — no install needed.
+
+Re-run `cargo build -p typio-core` after every `typio-core` change. Building
+the host alone only refreshes `target/<profile>/deps/libtypio.so`, which the
+engine does not consult; a stale `target/<profile>/libtypio.so` will mask
+edits. See the Typio [Developer Setup](https://github.com/typio-ime/typio/blob/main/crates/typio-core/docs/dev/setup.md) for the full workflow.
+
+### Local debugging run
 
 For quick iteration, point the Typio host at the Meson build directory, which
 contains the generated manifest:

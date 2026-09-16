@@ -1,0 +1,13 @@
+[package]
+name = "typio-engine-rime"
+version = "0.3.3"
+edition = "2021"
+authors = ["Typio Contributors"]
+license = "MIT"
+
+[dependencies]
+typio-engine-protocol = { path = "../../typio/crates/typio-engine-protocol" }
+
+[[bin]]
+name = "typio-engine-rime"
+path = "src/main.rs"
