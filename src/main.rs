@@ -657,6 +657,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 vec![ReplyRecord::Ok]
             }
             Request::ProcessAudio(_) => vec![ReplyRecord::Error("NOT_SUPPORTED".to_string())],
+            Request::Cancel(_) => vec![ReplyRecord::Ok],
             Request::Shutdown => unreachable!(),
         };
 

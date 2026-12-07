@@ -5,10 +5,11 @@ version = 4
 [[package]]
 name = "typio-engine-protocol"
 version = "0.1.0"
+source = "git+https://github.com/typio-ime/typio?tag=v0.6.12#3160b599574127c6ebdc321e0f601cb7278a5188"
 
 [[package]]
 name = "typio-engine-rime"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "typio-engine-protocol",
 ]
