@@ -1,11 +1,12 @@
 [package]
 name = "typio-engine-rime"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 authors = ["Typio Contributors"]
 license = "MIT"
 
 [dependencies]
+toml_edit = "0.22"
 typio-engine-protocol = { git = "https://github.com/typio-ime/typio", tag = "v0.6.12" }
 
 [[bin]]

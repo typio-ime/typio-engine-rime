@@ -8,7 +8,7 @@ use typio_engine_protocol::{
     read_frame, write_frame, Availability, Candidate, Command, Composition, EngineHello,
     EngineKind, Frame, HostHello, KeyEvent, KeyResult, KeyState, MessageType, Mode, ModeSalience,
     PreeditFormat, PreeditSegment, Reply, ReplyRecord, Request, SchemaDefault, SchemaField,
-    ENGINE_PROTOCOL_FD,
+    ENGINE_PROTOCOL_FD, MOD_ALT, MOD_CAPSLOCK, MOD_CTRL, MOD_NUMLOCK, MOD_SHIFT, MOD_SUPER,
 };
 
 mod rime_ffi;
@@ -16,14 +16,6 @@ use rime_ffi::*;
 
 const KEY_SHIFT_L: u32 = 0xffe1;
 const KEY_SHIFT_R: u32 = 0xffe2;
-
-// Typio modifier flags
-const TYPIO_MOD_SHIFT: u32 = 1 << 0;
-const TYPIO_MOD_CAPSLOCK: u32 = 1 << 1;
-const TYPIO_MOD_CTRL: u32 = 1 << 2;
-const TYPIO_MOD_ALT: u32 = 1 << 3;
-const TYPIO_MOD_SUPER: u32 = 1 << 4;
-const TYPIO_MOD_NUMLOCK: u32 = 1 << 5;
 
 // Rime modifier masks
 const RIME_SHIFT_MASK: i32 = 1 << 0;
@@ -43,28 +35,30 @@ struct SessionState {
 struct Engine {
     api: *mut RimeApi,
     shared_data_dir: PathBuf,
+    schema: Option<CString>,
+    initialized: bool,
     user_data_dir: PathBuf,
     sessions: HashMap<u64, SessionState>,
 }
 
 fn typio_to_rime_modifiers(mods: u32, is_release: bool) -> i32 {
     let mut mask = 0i32;
-    if (mods & TYPIO_MOD_SHIFT) != 0 {
+    if (mods & MOD_SHIFT) != 0 {
         mask |= RIME_SHIFT_MASK;
     }
-    if (mods & TYPIO_MOD_CAPSLOCK) != 0 {
+    if (mods & MOD_CAPSLOCK) != 0 {
         mask |= RIME_LOCK_MASK;
     }
-    if (mods & TYPIO_MOD_CTRL) != 0 {
+    if (mods & MOD_CTRL) != 0 {
         mask |= RIME_CONTROL_MASK;
     }
-    if (mods & TYPIO_MOD_ALT) != 0 {
+    if (mods & MOD_ALT) != 0 {
         mask |= RIME_MOD1_MASK;
     }
-    if (mods & TYPIO_MOD_NUMLOCK) != 0 {
+    if (mods & MOD_NUMLOCK) != 0 {
         mask |= RIME_MOD2_MASK;
     }
-    if (mods & TYPIO_MOD_SUPER) != 0 {
+    if (mods & MOD_SUPER) != 0 {
         mask |= RIME_MOD4_MASK;
     }
     if is_release {
@@ -73,16 +67,28 @@ fn typio_to_rime_modifiers(mods: u32, is_release: bool) -> i32 {
     mask
 }
 
+fn parse_schema(text: &str) -> Result<Option<CString>, String> {
+    let doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| e.to_string())?;
+    let value = doc
+        .get("engines")
+        .and_then(|v| v.get("rime"))
+        .and_then(|v| v.get("schema"));
+    let Some(value) = value else { return Ok(None) };
+    let name = value
+        .as_str()
+        .ok_or("engines.rime.schema must be a string")?
+        .trim();
+    if name.is_empty() {
+        return Ok(None);
+    }
+    CString::new(name).map(Some).map_err(|e| e.to_string())
+}
+
 impl Engine {
     fn new(data_dir: &str) -> Self {
-        let user_data_dir = if !data_dir.is_empty() {
-            PathBuf::from(data_dir).join("rime")
-        } else if let Ok(home) = std::env::var("HOME") {
-            PathBuf::from(home).join(".local/share/typio/rime")
-        } else {
-            PathBuf::from("/tmp/typio-rime")
-        };
-
+        let user_data_dir = PathBuf::from(data_dir).join("rime");
         let shared_data_dir = PathBuf::from("/usr/share/rime-data");
 
         let api = unsafe { rime_get_api() };
@@ -90,17 +96,44 @@ impl Engine {
         Self {
             api,
             shared_data_dir,
+            schema: None,
+            initialized: false,
             user_data_dir,
             sessions: HashMap::new(),
         }
     }
 
+    fn reload_schema(&mut self, config_dir: &str) -> Result<(), String> {
+        let text = match fs::read_to_string(PathBuf::from(config_dir).join("core.toml")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+        let schema = parse_schema(&text)?;
+        if schema != self.schema {
+            // Drop the old sessions only after validating the entire setting.
+            if self.initialized {
+                unsafe {
+                    if let Some(cleanup) = (*self.api).cleanup_all_sessions {
+                        cleanup();
+                    }
+                }
+                self.sessions.clear();
+            }
+            self.schema = schema;
+        }
+        Ok(())
+    }
+
     fn init(&mut self) -> Result<(), String> {
+        if self.initialized {
+            return Ok(());
+        }
         if self.api.is_null() {
             return Err("librime API not available".to_string());
         }
 
-        let _ = fs::create_dir_all(&self.user_data_dir);
+        fs::create_dir_all(&self.user_data_dir).map_err(|e| e.to_string())?;
 
         let shared_c = CString::new(self.shared_data_dir.to_string_lossy().as_bytes())
             .map_err(|e| e.to_string())?;
@@ -108,7 +141,7 @@ impl Engine {
             .map_err(|e| e.to_string())?;
         let dist_name = CString::new("Rime").unwrap();
         let dist_code = CString::new("typio-engine-rime").unwrap();
-        let dist_ver = CString::new("0.3.3").unwrap();
+        let dist_ver = CString::new(env!("CARGO_PKG_VERSION")).unwrap();
         let app_name = CString::new("rime.typio").unwrap();
 
         let mut traits = RimeTraits {
@@ -127,11 +160,14 @@ impl Engine {
             if let Some(setup) = api.setup {
                 setup(&mut traits);
             }
-            if let Some(initialize) = api.initialize {
-                initialize(&mut traits);
-            }
-            if let Some(start_maintenance) = api.start_maintenance {
-                start_maintenance(0);
+            let initialize = api.initialize.ok_or("missing librime initialize")?;
+            initialize(&mut traits);
+            self.initialized = true;
+            if let (Some(start), Some(join)) = (api.start_maintenance, api.join_maintenance_thread)
+            {
+                if start(0) != 0 {
+                    join();
+                }
             }
         }
 
@@ -157,6 +193,22 @@ impl Engine {
             }
         };
 
+        if session_id == 0 {
+            return 0;
+        }
+        if let Some(schema) = &self.schema {
+            unsafe {
+                if !(*self.api)
+                    .select_schema
+                    .is_some_and(|select| select(session_id, schema.as_ptr()) != 0)
+                {
+                    if let Some(destroy) = (*self.api).destroy_session {
+                        destroy(session_id);
+                    }
+                    return 0;
+                }
+            }
+        }
         self.sessions.insert(
             context_id,
             SessionState {
@@ -342,6 +394,10 @@ impl Engine {
 
     fn process_key(&mut self, event: KeyEvent, records: &mut Vec<ReplyRecord>) {
         let session_id = self.get_or_create_session(event.context_id);
+        if session_id == 0 {
+            records.push(ReplyRecord::KeyResult(KeyResult::NotHandled));
+            return;
+        }
         let is_shift = event.keysym == KEY_SHIFT_L || event.keysym == KEY_SHIFT_R;
 
         // Bare Shift handling
@@ -420,11 +476,13 @@ impl Engine {
 
     fn commit_candidate(&mut self, context_id: u64, index: i32, records: &mut Vec<ReplyRecord>) {
         let session_id = self.get_or_create_session(context_id);
-        unsafe {
-            let api = &*self.api;
-            if let Some(select_candidate) = api.select_candidate_on_current_page {
-                select_candidate(session_id, index as usize);
-            }
+        if session_id == 0
+            || index < 0
+            || !unsafe { (*self.api).select_candidate_on_current_page }
+                .is_some_and(|select| unsafe { select(session_id, index as usize) != 0 })
+        {
+            records.push(ReplyRecord::Error("invalid Rime candidate".into()));
+            return;
         }
         let _ = self.extract_output(session_id, records);
         records.push(ReplyRecord::ActiveMode(self.get_mode(session_id)));
@@ -479,41 +537,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engine_hello = EngineHello {
         engine: "rime".to_string(),
         kind: EngineKind::Keyboard,
-        schema: vec![
-            SchemaField {
-                key: "engines.rime.schema".to_string(),
-                default: SchemaDefault::String("".to_string()),
-                label: Some("Rime Schema".to_string()),
-                section: Some("engine".to_string()),
-                minimum: 0,
-                maximum: 0,
-                step: 0,
-                options: Vec::new(),
-                runtime_property: None,
-            },
-            SchemaField {
-                key: "engines.rime.shared_data_dir".to_string(),
-                default: SchemaDefault::String("/usr/share/rime-data".to_string()),
-                label: Some("Shared Data Directory".to_string()),
-                section: Some("engine".to_string()),
-                minimum: 0,
-                maximum: 0,
-                step: 0,
-                options: Vec::new(),
-                runtime_property: None,
-            },
-            SchemaField {
-                key: "engines.rime.user_data_dir".to_string(),
-                default: SchemaDefault::String("".to_string()),
-                label: Some("User Data Directory".to_string()),
-                section: Some("engine".to_string()),
-                minimum: 0,
-                maximum: 0,
-                step: 0,
-                options: Vec::new(),
-                runtime_property: None,
-            },
-        ],
+        schema: vec![SchemaField {
+            key: "engines.rime.schema".to_string(),
+            default: SchemaDefault::String("".to_string()),
+            label: Some("Rime Schema".to_string()),
+            section: Some("engine".to_string()),
+            minimum: 0,
+            maximum: 0,
+            step: 0,
+            options: Vec::new(),
+            runtime_property: None,
+        }],
     };
 
     write_frame(
@@ -532,6 +566,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let host_hello = HostHello::decode(&host_frame.payload)?;
+    if host_hello.engine != engine_hello.engine
+        || host_hello.kind != engine_hello.kind
+        || host_hello.data_dir.is_empty()
+    {
+        return Err("invalid host identity or missing Rime data directory".into());
+    }
     let mut engine = Engine::new(&host_hello.data_dir);
 
     loop {
@@ -543,7 +583,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let request = Request::decode(&frame.payload)?;
         if request == Request::Shutdown {
             unsafe {
-                if !engine.api.is_null() {
+                if engine.initialized {
                     if let Some(finalize) = (*engine.api).finalize {
                         finalize();
                     }
@@ -553,17 +593,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let records = match request {
-            Request::Initialize => {
-                let _ = engine.init();
-                vec![ReplyRecord::Ok]
+            Request::Initialize | Request::ReloadConfig => {
+                match engine
+                    .reload_schema(&host_hello.config_dir)
+                    .and_then(|_| engine.init())
+                {
+                    Ok(()) => vec![ReplyRecord::Ok],
+                    Err(e) => vec![ReplyRecord::Error(e)],
+                }
             }
-            Request::Availability => vec![ReplyRecord::Availability(Availability::Ready)],
+            Request::Availability => vec![ReplyRecord::Availability(if engine.initialized {
+                Availability::Ready
+            } else {
+                Availability::Failed
+            })],
+            _ if !engine.initialized => vec![ReplyRecord::Error("Rime is not initialized".into())],
             Request::FocusIn(ctx_id) => {
                 let sid = engine.get_or_create_session(ctx_id);
-                vec![
-                    ReplyRecord::ActiveMode(engine.get_mode(sid)),
-                    ReplyRecord::Ok,
-                ]
+                if sid == 0 {
+                    vec![ReplyRecord::Error(
+                        "could not open configured Rime schema".into(),
+                    )]
+                } else {
+                    vec![
+                        ReplyRecord::ActiveMode(engine.get_mode(sid)),
+                        ReplyRecord::Ok,
+                    ]
+                }
             }
             Request::FocusOut(_) => vec![ReplyRecord::Ok],
             Request::Reset(ctx_id) => {
@@ -581,7 +637,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ReplyRecord::Ok,
                 ]
             }
-            Request::Deactivate | Request::ReloadConfig => vec![ReplyRecord::Ok],
+            Request::Deactivate => vec![ReplyRecord::Ok],
             Request::ProcessKey(event) => {
                 let mut recs = Vec::new();
                 engine.process_key(event, &mut recs);
@@ -669,5 +725,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Reply { records }.encode(),
             ),
         )?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_is_optional_and_typed() {
+        assert!(parse_schema("").unwrap().is_none());
+        assert!(parse_schema("engines.rime.schema = ''").unwrap().is_none());
+        assert!(parse_schema("engines.rime.schema = 0").is_err());
+        let schema = parse_schema("[engines.rime]\nschema='luna_pinyin'")
+            .unwrap()
+            .unwrap();
+        assert_eq!(schema.as_bytes(), b"luna_pinyin");
+    }
+
+    #[test]
+    fn maps_typio_modifier_bits_to_rime_masks() {
+        assert_eq!(
+            typio_to_rime_modifiers(MOD_SUPER | MOD_NUMLOCK, false),
+            RIME_MOD4_MASK | RIME_MOD2_MASK
+        );
+        assert_eq!(
+            typio_to_rime_modifiers(MOD_SHIFT | MOD_CTRL, true),
+            RIME_SHIFT_MASK | RIME_CONTROL_MASK | RIME_RELEASE_MASK
+        );
     }
 }

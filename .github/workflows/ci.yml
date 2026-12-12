@@ -12,45 +12,35 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  PKG_CONFIG_PATH: ${{ github.workspace }}/_typio/target/release
-  LD_LIBRARY_PATH: ${{ github.workspace }}/_typio/target/release
 
 jobs:
-  build:
-    name: Build against typio-engine-abi
+  check:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install system dependencies
+      - name: Install engine dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            meson ninja-build pkg-config librime-dev libcurl4-openssl-dev
+          sudo apt-get install -y --no-install-recommends librime-dev librime-data
 
-      - name: Checkout Typio
+      - name: Check and build the worker
+        run: |
+          cargo fmt -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
+          cargo build --release --locked
+
+      - name: Check out Typio
         uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/typio
+          repository: typio-ime/typio
           path: _typio
 
-      - name: Checkout Optics manifests
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/optics
-          path: optics
+      - name: Build the conformance checker
+        run: cargo build --locked --release -p typio-engine-check --manifest-path _typio/Cargo.toml
 
-      - name: Build typio-core
-        run: cargo build --release -p typio-core --manifest-path _typio/Cargo.toml
-
-      - name: Configure
-        run: meson setup build --prefix="$HOME/.local" --werror -Dbuild_tests=true
-
-      - name: Build
-        run: ninja -C build
-
-      # The rime integration test needs the system rime-data package and a
-      # network-free deploy; run the unit tests here and leave the
-      # integration suite for environments that provide rime-data.
-      - name: Unit tests
-        run: meson test -C build --no-suite integration --print-errorlogs
+      - name: Validate worker and resources
+        run: |
+          ./_typio/target/release/typio-engine-check ./typio-engine-rime.toml --model-dir tests/schema | tee "$RUNNER_TEMP/report"
+          grep -Eq 'process_plain_key .*PASS$' "$RUNNER_TEMP/report"
